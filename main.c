@@ -2,6 +2,8 @@
 #include <math.h>
 #include <stdlib.h>
 #include <errno.h>
+#include <assert.h>
+#include <memory.h>
 
 #ifndef USE_FLOAT
 #define FLOAT double
@@ -141,27 +143,20 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
   const FLOAT halfTau2 = FLOAT_V(0.5) * tau * tau;
 
   FLOAT xi = FLOAT_V(0);
-  for (INT i = 0; i <= Nx; ++i, xi += hx)
+  for (INT i = 1; i <= Nx; ++i, xi += hx)
   {
     FLOAT yj = FLOAT_V(0);
-    for (INT j = 0; j <= Ny; ++j, yj += hy)
+    for (INT j = 1; j <= Ny; ++j, yj += hy)
     {
       FLOAT zk = FLOAT_V(0);
-      for (INT k = 0; k <= Nz; ++k, zk += hz)
+      for (INT k = 1; k <= Nz; ++k, zk += hz)
       {
-        if (i == 0 || i == Nx || j == 0 || j == Ny || k == 0 || k == Nz)
-        {
-          next_grid[i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k] =
-            analytical_solution(xi, yj, zk, tau, l);
-          continue;
-        }
-
         const FLOAT phi_prev_i_jk = grid[AT(i - 1, j, k, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = grid[AT(i + 1, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_next_i_jk = grid[AT((i + 1) % Nx, j, k, Nx, Ny, Nz)];
         const FLOAT phi_i_prev_jk = grid[AT(i, j - 1, k, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = grid[AT(i, j + 1, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_next_jk = grid[AT(i, (j + 1) % Ny, k, Nx, Ny, Nz)];
         const FLOAT phi_i_j_prev_k = grid[AT(i, j, k - 1, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = grid[AT(i, j, k + 1, Nx, Ny, Nz)];
+        const FLOAT phi_i_j_next_k = grid[AT(i, j, (k + 1) % Nz, Nx, Ny, Nz)];
         const FLOAT phi_ijk = grid[AT(i, j, k, Nx, Ny, Nz)];
 
         const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
@@ -170,8 +165,18 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
 
         next_grid[AT(i, j, k, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
       }
+
+      next_grid[AT(i, j, 0, Nx, Ny, Nz)] = next_grid[AT(i, j, Nz, Nx, Ny, Nz)];
     }
+
+    for (INT k = 0; k <= Nz; ++k)
+      next_grid[AT(i, 0, k, Nx, Ny, Nz)] = next_grid[AT(i, Ny, k == 0 ? Nz : k, Nx, Ny, Nz)];
   }
+
+  for (INT j = 0; j <= Ny; ++j)
+    for (INT k = 0; k <= Nz; ++k)
+      next_grid[AT(0, j, k, Nx, Ny, Nz)] =
+        next_grid[AT(Nx, j == 0 ? Ny : j, k == 0 ? Nz : k, Nx, Ny, Nz)];
 
   return next_grid;
 }
@@ -223,8 +228,17 @@ FLOAT calc_next_step(
         if (error > maxError)
           maxError = error;
       }
+      nextGrid[AT(i, j, 0, Nx, Ny, Nz)] = nextGrid[AT(i, j, Nz, Nx, Ny, Nz)];
     }
+
+    for (INT k = 0; k <= Nz; ++k)
+      nextGrid[AT(i, 0, k, Nx, Ny, Nz)] = nextGrid[AT(i, Ny, k == 0 ? Nz : k, Nx, Ny, Nz)];
   }
+
+  for (INT j = 0; j <= Ny; ++j)
+    for (INT k = 0; k <= Nz; ++k)
+      nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
+        nextGrid[AT(Nx, j == 0 ? Ny : j, k == 0 ? Nz : k, Nx, Ny, Nz)];
 
   *prev_grid = curGrid;
   *cur_grid = nextGrid;
