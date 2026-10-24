@@ -24,6 +24,8 @@
 #define INT long
 #define STRTOI strtol
 
+#define AT(i, j, k, Nx, Ny, Nz) ((i) * ((Ny) + 1) * ((Nz) + 1) + (j) * ((Nz) + 1) + (k))
+
 struct L
 {
   FLOAT x, y, z;
@@ -111,8 +113,7 @@ FLOAT* init_grid(INT Nx, INT Ny, INT Nz, const struct L* l)
     {
       FLOAT zk = FLOAT_V(0);
       for (INT k = 0; k <= Nz; ++k, zk += hz)
-        grid[i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k] =
-          analytical_solution(xi, yj, zk, FLOAT_V(0), l);
+        grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(xi, yj, zk, FLOAT_V(0), l);
     }
   }
 
@@ -155,20 +156,19 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
           continue;
         }
 
-        const FLOAT phi_prev_i_jk = grid[(i - 1) * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k];
-        const FLOAT phi_next_i_jk = grid[(i + 1) * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k];
-        const FLOAT phi_i_prev_jk = grid[i * (Ny + 1) * (Nz + 1) + (j - 1) * (Nz + 1) + k];
-        const FLOAT phi_i_next_jk = grid[i * (Ny + 1) * (Nz + 1) + (j + 1) * (Nz + 1) + k];
-        const FLOAT phi_i_j_prev_k = grid[i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + (k - 1)];
-        const FLOAT phi_i_j_next_k = grid[i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + (k + 1)];
-        const FLOAT phi_ijk = grid[i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k];
+        const FLOAT phi_prev_i_jk = grid[AT(i - 1, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_next_i_jk = grid[AT(i + 1, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_prev_jk = grid[AT(i, j - 1, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_next_jk = grid[AT(i, j + 1, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_j_prev_k = grid[AT(i, j, k - 1, Nx, Ny, Nz)];
+        const FLOAT phi_i_j_next_k = grid[AT(i, j, k + 1, Nx, Ny, Nz)];
+        const FLOAT phi_ijk = grid[AT(i, j, k, Nx, Ny, Nz)];
 
         const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
           (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
           (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
 
-        const size_t index = i * (Ny + 1) * (Nz + 1) + j * (Nz + 1) + k;
-        next_grid[index] = grid[index] + halfTau2 * laplacian;
+        next_grid[AT(i, j, k, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
       }
     }
   }
