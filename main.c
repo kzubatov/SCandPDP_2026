@@ -3,14 +3,24 @@
 #include <stdlib.h>
 #include <errno.h>
 
+#ifndef USE_FLOAT
 #define FLOAT double
-#define FLOAT_V(x) ((FLOAT)(x))
 #define SIN sin
 #define COS cos
 #define SQRT sqrt
 #define STRTOF strtod
-#define FLOAT_FMT "%g"
 #define ABS fabs
+#else
+#define FLOAT float
+#define SIN sinf
+#define COS cosf
+#define SQRT sqrtf
+#define STRTOF strtof
+#define ABS fabsf
+#endif
+
+#define FLOAT_FMT "%g"
+#define FLOAT_V(x) ((FLOAT)(x))
 #define INT long
 #define STRTOI strtol
 

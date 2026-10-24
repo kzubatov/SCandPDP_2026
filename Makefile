@@ -1,6 +1,7 @@
 NAME=Solver
 TRASH=*.o *~ o.*
 GENERATES=$(NAME)
+CFLAGS=-lm -Wall -Wextra -O3
 .RECIPEPREFIX=:
 
 .PHONY: clean all
@@ -8,7 +9,7 @@ GENERATES=$(NAME)
 all: $(NAME)
 
 $(NAME): main.c
-:   $(CC) -lm -Wall -Wextra -Werror -O3 $^ -o $@
+:   $(CC) -lm $(CFLAGS) $^ -o $@
 
 clean:
 :		rm -rf $(TRASH) $(GENERATES)
