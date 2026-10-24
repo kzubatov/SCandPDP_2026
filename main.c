@@ -29,8 +29,7 @@
 #define PERIODIC_Z 1
 
 #define NEXT(AXIS, i, N) (PERIODIC_##AXIS ? (((i) + 1) % (N)) : ((i) + 1))
-#define AXIS_CYCLE(AXIS, start, idx, N)                                                            \
-  for (INT idx = (start); idx < ((N) + (PERIODIC_##AXIS)); ++idx)
+#define AXIS_CYCLE(AXIS, start, idx, N) for (idx = (start); idx < ((N) + (PERIODIC_##AXIS)); ++idx)
 #define PERIODIC_BOUNDARY(AXIS, idx, N) ((PERIODIC_##AXIS) ? ((idx) == 0 ? (N) : (idx)) : (idx))
 
 #define AT(i, j, k, Nx, Ny, Nz) ((i) * ((Ny) + 1) * ((Nz) + 1) + (j) * ((Nz) + 1) + (k))
@@ -149,6 +148,8 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
   const FLOAT tau = t / FLOAT_V(K);
   const FLOAT halfTau2 = FLOAT_V(0.5) * tau * tau;
 
+  INT i, j, k;
+
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -175,15 +176,15 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
     }
 
 #if PERIODIC_Y
-    for (INT k = 0; k <= Nz; ++k)
+    for (k = 0; k <= Nz; ++k)
       next_grid[AT(i, 0, k, Nx, Ny, Nz)] =
         next_grid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
   }
 
 #if PERIODIC_X
-  for (INT j = 0; j <= Ny; ++j)
-    for (INT k = 0; k <= Nz; ++k)
+  for (j = 0; j <= Ny; ++j)
+    for (k = 0; k <= Nz; ++k)
       next_grid[AT(0, j, k, Nx, Ny, Nz)] =
         next_grid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
@@ -211,6 +212,9 @@ FLOAT calc_next_step(
   const FLOAT tCur = tau * FLOAT_V(t);
   FLOAT maxError = FLOAT_V(0.0);
 
+  INT i, j, k;
+#pragma omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError)      \
+  collapse(3)
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -243,15 +247,15 @@ FLOAT calc_next_step(
     }
 
 #if PERIODIC_Y
-    for (INT k = 0; k <= Nz; ++k)
+    for (k = 0; k <= Nz; ++k)
       nextGrid[AT(i, 0, k, Nx, Ny, Nz)] =
         nextGrid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
   }
 
 #if PERIODIC_X
-  for (INT j = 0; j <= Ny; ++j)
-    for (INT k = 0; k <= Nz; ++k)
+  for (j = 0; j <= Ny; ++j)
+    for (k = 0; k <= Nz; ++k)
       nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
         nextGrid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
