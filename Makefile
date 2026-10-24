@@ -8,7 +8,7 @@ GENERATES=$(NAME)
 all: $(NAME)
 
 $(NAME): main.c
-:		$(CC) $^ -o $@
+:   $(CC) -lm -Wall -Wextra -Werror -O3 $^ -o $@
 
 clean:
 :		rm -rf $(TRASH) $(GENERATES)
