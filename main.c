@@ -47,30 +47,6 @@ FLOAT analytical_solution(FLOAT x, FLOAT y, FLOAT z, FLOAT t, const struct L* l)
   return sinX * sinY * sinZ * cosAt;
 }
 
-FLOAT get_boundary_value_x(FLOAT y, FLOAT z, FLOAT t, const struct L* l)
-{
-  return analytical_solution(FLOAT_V(0), y, z, t, l);
-}
-
-FLOAT get_boundary_value_y(FLOAT x, FLOAT z, FLOAT t, const struct L* l)
-{
-  (void)x;
-  (void)z;
-  (void)t;
-  (void)l;
-  // uniform boundary condition along y
-  return FLOAT_V(0);
-}
-
-FLOAT get_boundary_value_z(FLOAT x, FLOAT y, FLOAT t, const struct L* l)
-{
-  (void)x;
-  (void)y;
-  (void)t;
-  (void)l;
-  return analytical_solution(x, y, FLOAT_V(0), t, l);
-}
-
 void process_cla(int argc, char* argv[], INT* N, struct L* L, FLOAT* T, INT* K)
 {
   if (argc != 7)
