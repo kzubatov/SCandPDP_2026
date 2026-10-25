@@ -151,39 +151,39 @@ static FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
   return grid;
 }
 
-static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx)
+static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, struct Context ctx)
 {
-  const FLOAT hx = ctx->hx;
-  const FLOAT hy = ctx->hy;
-  const FLOAT hz = ctx->hz;
+  const FLOAT hx = ctx.hx;
+  const FLOAT hy = ctx.hy;
+  const FLOAT hz = ctx.hz;
 
   INT i, j, k;
-  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k))
+  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx))
   for (i = 1 - PERIODIC_X; i < Nx + PERIODIC_X; ++i)
     for (j = 1 - PERIODIC_Y; j < Ny + PERIODIC_Y; ++j)
       for (k = 1 - PERIODIC_Z; k < Nz + PERIODIC_Z; ++k)
         grid[AT(i, j, k, Nx, Ny, Nz)] =
-          analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), ctx);
+          analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), &ctx);
 }
 
 static FLOAT get_first_step(
-  FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx)
+  FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, struct Context ctx)
 {
-  const FLOAT hx = ctx->hx;
-  const FLOAT hy = ctx->hy;
-  const FLOAT hz = ctx->hz;
+  const FLOAT hx = ctx.hx;
+  const FLOAT hy = ctx.hy;
+  const FLOAT hz = ctx.hz;
 
   const FLOAT hx2 = hx * hx;
   const FLOAT hy2 = hy * hy;
   const FLOAT hz2 = hz * hz;
 
-  const FLOAT tau = ctx->T / FLOAT_V(ctx->K);
+  const FLOAT tau = ctx.T / FLOAT_V(ctx.K);
   const FLOAT halfTau2 = FLOAT_V(0.5) * tau * tau;
 
   INT i, j, k;
   FLOAT maxError = FLOAT_V(0.0);
 
-  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) reduction(max : maxError))
+  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -204,7 +204,7 @@ static FLOAT get_first_step(
 
         next_grid[AT(i, j, k, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
 
-        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tau, ctx);
+        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tau, &ctx);
         const FLOAT error = ABS(next_grid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
@@ -235,27 +235,27 @@ static FLOAT get_first_step(
 
 // assign cur_grid to prev_grid, save next value at cur_grid
 static FLOAT calc_next_step(
-  FLOAT** cur_grid, FLOAT** prev_grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx, INT t)
+  FLOAT** cur_grid, FLOAT** prev_grid, INT Nx, INT Ny, INT Nz, struct Context ctx, INT t)
 {
-  const FLOAT hx = ctx->hx;
-  const FLOAT hy = ctx->hy;
-  const FLOAT hz = ctx->hz;
+  const FLOAT hx = ctx.hx;
+  const FLOAT hy = ctx.hy;
+  const FLOAT hz = ctx.hz;
 
   const FLOAT hx2 = hx * hx;
   const FLOAT hy2 = hy * hy;
   const FLOAT hz2 = hz * hz;
 
-  const FLOAT tau2 = ctx->tau * ctx->tau;
+  const FLOAT tau2 = ctx.tau * ctx.tau;
 
   FLOAT* prevGrid = *prev_grid;
   FLOAT* curGrid = *cur_grid;
   FLOAT* nextGrid = prevGrid;
-  const FLOAT tCur = ctx->tau * FLOAT_V(t);
+  const FLOAT tCur = ctx.tau * FLOAT_V(t);
   FLOAT maxError = FLOAT_V(0.0);
 
   INT i, j, k;
 
-  PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) reduction(max : maxError) collapse(2))
+  PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError) collapse(2))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -277,7 +277,7 @@ static FLOAT calc_next_step(
         nextGrid[AT(i, j, k, Nx, Ny, Nz)] =
           tau2 * laplacian + FLOAT_V(2.0) * phi_ijk - phi_ijk_prev;
 
-        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, ctx);
+        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, &ctx);
         const FLOAT error = ABS(nextGrid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
@@ -348,13 +348,13 @@ int main(int argc, char* argv[])
 
     const double before = get_time();
 
-    get_zero_step(grid, ctx.N, ctx.N, ctx.N, &ctx);
-    FLOAT maxError = get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, &ctx);
+    get_zero_step(grid, ctx.N, ctx.N, ctx.N, ctx);
+    FLOAT maxError = get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, ctx);
     // printf("Step %ld, max error: " FLOAT_FMT "\n", (INT)1, maxError);
 
     for (INT t = 2; t <= ctx.K; ++t)
     {
-      const FLOAT err = calc_next_step(&nextGrid, &grid, ctx.N, ctx.N, ctx.N, &ctx, t);
+      const FLOAT err = calc_next_step(&nextGrid, &grid, ctx.N, ctx.N, ctx.N, ctx, t);
       maxError = MAX(maxError, err);
       // printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
     }
