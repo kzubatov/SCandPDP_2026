@@ -60,6 +60,9 @@ struct Context
   FLOAT at;
   FLOAT hx, hy, hz;
   FLOAT tau;
+  FLOAT* sinX;
+  FLOAT* sinY;
+  FLOAT* sinZ;
 };
 
 static FLOAT calc_at(const struct L* l)
@@ -70,13 +73,10 @@ static FLOAT calc_at(const struct L* l)
   return FLOAT_V(M_PI) * SQRT(FLOAT_V(4.0) / x + FLOAT_V(1.0) / y + FLOAT_V(4.0) / z);
 }
 
-static FLOAT analytical_solution(FLOAT x, FLOAT y, FLOAT z, FLOAT t, const struct Context* ctx)
+static FLOAT analytical_solution(INT x, INT y, INT z, FLOAT t, const struct Context* ctx)
 {
-  const FLOAT sinX = SIN(FLOAT_V(2.0 * M_PI) / ctx->l.x * x);
-  const FLOAT sinY = SIN(FLOAT_V(M_PI) * (y / ctx->l.y + FLOAT_V(1.f)));
-  const FLOAT sinZ = SIN(FLOAT_V(2.0 * M_PI) * (z / ctx->l.z + FLOAT_V(1.f)));
   const FLOAT cosAt = COS(ctx->at * t + FLOAT_V(M_PI));
-  return sinX * sinY * sinZ * cosAt;
+  return ctx->sinX[x] * ctx->sinY[y] * ctx->sinZ[z] * cosAt;
 }
 
 static void process_cla(int argc, char* argv[], struct Context* ctx)
@@ -138,6 +138,22 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
   ctx->hz = ctx->l.z / FLOAT_V(ctx->N);
 
   ctx->tau = ctx->T / FLOAT_V(ctx->K);
+
+  FLOAT* sn = malloc(3 * (ctx->N + 1) * sizeof(FLOAT));
+  if (sn == NULL)
+  {
+    fprintf(stderr, "Memory allocation failed for sin arrays\n");
+    exit(EXIT_FAILURE);
+  }
+  for (INT i = 0; i <= ctx->N; ++i)
+  {
+    sn[i] = SIN(FLOAT_V(2.0 * M_PI) / ctx->l.x * (i * ctx->hx));
+    sn[(ctx->N + 1) + i] = SIN(FLOAT_V(M_PI) * ((i * ctx->hy) / ctx->l.y + FLOAT_V(1.f)));
+    sn[2 * (ctx->N + 1) + i] = SIN(FLOAT_V(2.0 * M_PI) * ((i * ctx->hz) / ctx->l.z + FLOAT_V(1.f)));
+  }
+  ctx->sinX = sn;
+  ctx->sinY = sn + (ctx->N + 1);
+  ctx->sinZ = sn + 2 * (ctx->N + 1);
 }
 
 static FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
@@ -153,17 +169,12 @@ static FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
 
 static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, struct Context ctx)
 {
-  const FLOAT hx = ctx.hx;
-  const FLOAT hy = ctx.hy;
-  const FLOAT hz = ctx.hz;
-
   INT i, j, k;
   PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx))
   for (i = 1 - PERIODIC_X; i < Nx + PERIODIC_X; ++i)
     for (j = 1 - PERIODIC_Y; j < Ny + PERIODIC_Y; ++j)
       for (k = 1 - PERIODIC_Z; k < Nz + PERIODIC_Z; ++k)
-        grid[AT(i, j, k, Nx, Ny, Nz)] =
-          analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), &ctx);
+        grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(i, j, k, FLOAT_V(0), &ctx);
 }
 
 static FLOAT get_first_step(
@@ -204,7 +215,7 @@ static FLOAT get_first_step(
 
         next_grid[AT(i, j, k, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
 
-        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tau, &ctx);
+        const FLOAT analytical = analytical_solution(i, j, k, tau, &ctx);
         const FLOAT error = ABS(next_grid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
@@ -241,9 +252,9 @@ static FLOAT calc_next_step(
   const FLOAT hy = ctx.hy;
   const FLOAT hz = ctx.hz;
 
-  const FLOAT hx2 = hx * hx;
-  const FLOAT hy2 = hy * hy;
-  const FLOAT hz2 = hz * hz;
+  const FLOAT hx2Inv = FLOAT_V(1) / (hx * hx);
+  const FLOAT hy2Inv = FLOAT_V(1) / (hy * hy);
+  const FLOAT hz2Inv = FLOAT_V(1) / (hz * hz);
 
   const FLOAT tau2 = ctx.tau * ctx.tau;
 
@@ -268,16 +279,15 @@ static FLOAT calc_next_step(
         const FLOAT phi_i_next_jk = curGrid[AT(i, NEXT(Y, j, Ny), k, Nx, Ny, Nz)];
         const FLOAT phi_i_j_prev_k = curGrid[AT(i, j, k - 1, Nx, Ny, Nz)];
         const FLOAT phi_i_j_next_k = curGrid[AT(i, j, NEXT(Z, k, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijk = curGrid[AT(i, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(i, j, k, Nx, Ny, Nz)];
         const FLOAT phi_ijk_prev = prevGrid[AT(i, j, k, Nx, Ny, Nz)];
 
-        const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
-          (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
-          (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
-        nextGrid[AT(i, j, k, Nx, Ny, Nz)] =
-          tau2 * laplacian + FLOAT_V(2.0) * phi_ijk - phi_ijk_prev;
+        const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
+          (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
+          (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
+        nextGrid[AT(i, j, k, Nx, Ny, Nz)] = tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
 
-        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, &ctx);
+        const FLOAT analytical = analytical_solution(i, j, k, tCur, &ctx);
         const FLOAT error = ABS(nextGrid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
@@ -370,6 +380,7 @@ int main(int argc, char* argv[])
     free(nextGrid);
     free(grid);
   }
+  free(ctx.sinX);
 
   return 0;
 }
