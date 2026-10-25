@@ -19,6 +19,12 @@
 #define ABS fabsf
 #endif
 
+#ifdef _OPENMP
+#define PRAGMA_OMP(x) _Pragma(#x)
+#else
+#define PRAGMA_OMP(x)
+#endif
+
 #define FLOAT_FMT "%g"
 #define FLOAT_V(x) ((FLOAT)(x))
 #define INT long
@@ -213,8 +219,9 @@ FLOAT calc_next_step(
   FLOAT maxError = FLOAT_V(0.0);
 
   INT i, j, k;
-#pragma omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError)      \
-  collapse(3)
+
+  PRAGMA_OMP(omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError) collapse(3))
+
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -280,9 +287,7 @@ int main(int argc, char* argv[])
 
   const FLOAT cfl2 = tau * tau * (1.0 / (hx * hx) + 1.0 / (hy * hy) + 1.0 / (hz * hz));
 
-  printf("CFL^2 = %.12e\n", cfl2);
-
-  if (cfl2 > 1.0)
+  if (cfl2 > FLOAT_V(1.0))
   {
     fprintf(stderr, "Warning: stability condition violated!\n");
   }
