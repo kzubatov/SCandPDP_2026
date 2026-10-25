@@ -156,17 +156,13 @@ static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Cont
   const FLOAT hy = ctx->hy;
   const FLOAT hz = ctx->hz;
 
-  FLOAT xi = FLOAT_V(0);
-  for (INT i = 0; i <= Nx; ++i, xi += hx)
-  {
-    FLOAT yj = FLOAT_V(0);
-    for (INT j = 0; j <= Ny; ++j, yj += hy)
-    {
-      FLOAT zk = FLOAT_V(0);
-      for (INT k = 0; k <= Nz; ++k, zk += hz)
-        grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(xi, yj, zk, FLOAT_V(0), ctx);
-    }
-  }
+  INT i, j, k;
+  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k))
+  for (i = 0; i <= Nx; ++i)
+    for (j = 0; j <= Ny; ++j)
+      for (k = 0; k <= Nz; ++k)
+        grid[AT(i, j, k, Nx, Ny, Nz)] =
+          analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), ctx);
 }
 
 static void get_first_step(
@@ -185,6 +181,7 @@ static void get_first_step(
 
   INT i, j, k;
 
+  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -247,7 +244,7 @@ static FLOAT calc_next_step(
 
   INT i, j, k;
 
-  PRAGMA_OMP(omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError) collapse(2))
+  PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) reduction(max : maxError) collapse(2))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -287,7 +284,7 @@ static FLOAT calc_next_step(
   }
 
 #if PERIODIC_X
-  PRAGMA_OMP(omp parallel for private(j, k) shared(nextGrid) collapse(2))
+  PRAGMA_OMP(omp parallel for default(shared) private(j, k) collapse(2))
   for (j = 0; j <= Ny; ++j)
     for (k = 0; k <= Nz; ++k)
       nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
