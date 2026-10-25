@@ -51,7 +51,17 @@ struct L
   FLOAT x, y, z;
 };
 
-FLOAT calc_at(const struct L* l)
+struct Context
+{
+  INT N, K;
+  FLOAT T;
+  struct L l;
+  FLOAT at;
+  FLOAT hx, hy, hz;
+  FLOAT tau;
+};
+
+static FLOAT calc_at(const struct L* l)
 {
   const FLOAT x = l->x * l->x;
   const FLOAT y = l->y * l->y;
@@ -59,17 +69,16 @@ FLOAT calc_at(const struct L* l)
   return FLOAT_V(M_PI) * SQRT(FLOAT_V(4.0) / x + FLOAT_V(1.0) / y + FLOAT_V(4.0) / z);
 }
 
-FLOAT analytical_solution(FLOAT x, FLOAT y, FLOAT z, FLOAT t, const struct L* l)
+static FLOAT analytical_solution(FLOAT x, FLOAT y, FLOAT z, FLOAT t, const struct Context* ctx)
 {
-  const FLOAT at = calc_at(l);
-  const FLOAT sinX = SIN(FLOAT_V(2.0 * M_PI) / l->x * x);
-  const FLOAT sinY = SIN(FLOAT_V(M_PI) * (y / l->y + FLOAT_V(1.f)));
-  const FLOAT sinZ = SIN(FLOAT_V(2.0 * M_PI) * (z / l->z + FLOAT_V(1.f)));
-  const FLOAT cosAt = COS(at * t + FLOAT_V(M_PI));
+  const FLOAT sinX = SIN(FLOAT_V(2.0 * M_PI) / ctx->l.x * x);
+  const FLOAT sinY = SIN(FLOAT_V(M_PI) * (y / ctx->l.y + FLOAT_V(1.f)));
+  const FLOAT sinZ = SIN(FLOAT_V(2.0 * M_PI) * (z / ctx->l.z + FLOAT_V(1.f)));
+  const FLOAT cosAt = COS(ctx->at * t + FLOAT_V(M_PI));
   return sinX * sinY * sinZ * cosAt;
 }
 
-void process_cla(int argc, char* argv[], INT* N, struct L* L, FLOAT* T, INT* K)
+static void process_cla(int argc, char* argv[], struct Context* ctx)
 {
   if (argc != 7)
   {
@@ -78,14 +87,14 @@ void process_cla(int argc, char* argv[], INT* N, struct L* L, FLOAT* T, INT* K)
   }
 
   errno = 0;
-  *N = STRTOI(argv[1], NULL, 10);
-  if (errno != 0 || *N <= 0L)
+  ctx->N = STRTOI(argv[1], NULL, 10);
+  if (errno != 0 || ctx->N <= 0L)
   {
     fprintf(stderr, "Invalid value for N: %s\n", argv[1]);
     exit(EXIT_FAILURE);
   }
 
-  FLOAT* l_value = (FLOAT*)L;
+  FLOAT* l_value = (FLOAT*)&ctx->l;
   for (int i = 0; i < 3; i++)
   {
     l_value[i] = STRTOF(argv[i + 2], NULL);
@@ -96,22 +105,30 @@ void process_cla(int argc, char* argv[], INT* N, struct L* L, FLOAT* T, INT* K)
     }
   }
 
-  *T = STRTOF(argv[5], NULL);
-  if (errno != 0 || *T <= FLOAT_V(0))
+  ctx->T = STRTOF(argv[5], NULL);
+  if (errno != 0 || ctx->T <= FLOAT_V(0))
   {
     fprintf(stderr, "Invalid value for T: %s\n", argv[5]);
     exit(EXIT_FAILURE);
   }
 
-  *K = STRTOI(argv[6], NULL, 10);
-  if (errno != 0 || *K <= 0L)
+  ctx->K = STRTOI(argv[6], NULL, 10);
+  if (errno != 0 || ctx->K <= 0L)
   {
     fprintf(stderr, "Invalid value for K: %s\n", argv[6]);
     exit(EXIT_FAILURE);
   }
+
+  ctx->at = calc_at(&ctx->l);
+
+  ctx->hx = ctx->l.x / FLOAT_V(ctx->N);
+  ctx->hy = ctx->l.y / FLOAT_V(ctx->N);
+  ctx->hz = ctx->l.z / FLOAT_V(ctx->N);
+
+  ctx->tau = ctx->T / FLOAT_V(ctx->K);
 }
 
-FLOAT* init_grid(INT Nx, INT Ny, INT Nz)
+static FLOAT* init_grid(INT Nx, INT Ny, INT Nz)
 {
   FLOAT* grid = (FLOAT*)malloc((Nx + 1) * (Ny + 1) * (Nz + 1) * sizeof(FLOAT));
   if (grid == NULL)
@@ -122,7 +139,7 @@ FLOAT* init_grid(INT Nx, INT Ny, INT Nz)
   return grid;
 }
 
-FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
+static FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
 {
   FLOAT* grid = (FLOAT*)calloc((Nx + 1) * (Ny + 1) * (Nz + 1), sizeof(FLOAT));
   if (grid == NULL)
@@ -133,11 +150,11 @@ FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
   return grid;
 }
 
-void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l)
+static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx)
 {
-  const FLOAT hx = l->x / FLOAT_V(Nx);
-  const FLOAT hy = l->y / FLOAT_V(Ny);
-  const FLOAT hz = l->z / FLOAT_V(Nz);
+  const FLOAT hx = ctx->hx;
+  const FLOAT hy = ctx->hy;
+  const FLOAT hz = ctx->hz;
 
   FLOAT xi = FLOAT_V(0);
   for (INT i = 0; i <= Nx; ++i, xi += hx)
@@ -147,23 +164,23 @@ void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l)
     {
       FLOAT zk = FLOAT_V(0);
       for (INT k = 0; k <= Nz; ++k, zk += hz)
-        grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(xi, yj, zk, FLOAT_V(0), l);
+        grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(xi, yj, zk, FLOAT_V(0), ctx);
     }
   }
 }
 
-void get_first_step(
-  FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l, FLOAT t, INT K)
+static void get_first_step(
+  FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx)
 {
-  const FLOAT hx = l->x / FLOAT_V(Nx);
-  const FLOAT hy = l->y / FLOAT_V(Ny);
-  const FLOAT hz = l->z / FLOAT_V(Nz);
+  const FLOAT hx = ctx->hx;
+  const FLOAT hy = ctx->hy;
+  const FLOAT hz = ctx->hz;
 
   const FLOAT hx2 = hx * hx;
   const FLOAT hy2 = hy * hy;
   const FLOAT hz2 = hz * hz;
 
-  const FLOAT tau = t / FLOAT_V(K);
+  const FLOAT tau = ctx->T / FLOAT_V(ctx->K);
   const FLOAT halfTau2 = FLOAT_V(0.5) * tau * tau;
 
   INT i, j, k;
@@ -209,23 +226,23 @@ void get_first_step(
 }
 
 // assign cur_grid to prev_grid, save next value at cur_grid
-FLOAT calc_next_step(
-  FLOAT** cur_grid, FLOAT** prev_grid, INT Nx, INT Ny, INT Nz, const struct L* l, FLOAT tau, INT t)
+static FLOAT calc_next_step(
+  FLOAT** cur_grid, FLOAT** prev_grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx, INT t)
 {
-  const FLOAT hx = l->x / FLOAT_V(Nx);
-  const FLOAT hy = l->y / FLOAT_V(Ny);
-  const FLOAT hz = l->z / FLOAT_V(Nz);
+  const FLOAT hx = ctx->hx;
+  const FLOAT hy = ctx->hy;
+  const FLOAT hz = ctx->hz;
 
   const FLOAT hx2 = hx * hx;
   const FLOAT hy2 = hy * hy;
   const FLOAT hz2 = hz * hz;
 
-  const FLOAT tau2 = tau * tau;
+  const FLOAT tau2 = ctx->tau * ctx->tau;
 
   FLOAT* prevGrid = *prev_grid;
   FLOAT* curGrid = *cur_grid;
   FLOAT* nextGrid = prevGrid;
-  const FLOAT tCur = tau * FLOAT_V(t);
+  const FLOAT tCur = ctx->tau * FLOAT_V(t);
   FLOAT maxError = FLOAT_V(0.0);
 
   INT i, j, k;
@@ -252,7 +269,7 @@ FLOAT calc_next_step(
         nextGrid[AT(i, j, k, Nx, Ny, Nz)] =
           tau2 * laplacian + FLOAT_V(2.0) * phi_ijk - phi_ijk_prev;
 
-        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, l);
+        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, ctx);
         const FLOAT error = ABS(nextGrid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         if (error > maxError)
           maxError = error;
@@ -283,7 +300,7 @@ FLOAT calc_next_step(
   return maxError;
 }
 
-double get_time()
+static double get_time()
 {
 #ifdef _OPENMP
   return omp_get_wtime();
@@ -294,17 +311,12 @@ double get_time()
 #endif
 }
 
-int main(int argc, char* argv[])
+static void check_cfl(struct Context* const ctx)
 {
-  FLOAT T;
-  INT N, K;
-  struct L l;
-  process_cla(argc, argv, &N, &l, &T, &K);
-
-  const FLOAT hx = l.x / (FLOAT)N;
-  const FLOAT hy = l.y / (FLOAT)N;
-  const FLOAT hz = l.z / (FLOAT)N;
-  const FLOAT tau = T / (FLOAT)K;
+  const FLOAT hx = ctx->hx;
+  const FLOAT hy = ctx->hy;
+  const FLOAT hz = ctx->hz;
+  const FLOAT tau = ctx->tau;
 
   const FLOAT cfl2 = tau * tau * (1.0 / (hx * hx) + 1.0 / (hy * hy) + 1.0 / (hz * hz));
 
@@ -313,19 +325,26 @@ int main(int argc, char* argv[])
     fprintf(stderr, "Error: stability condition violated! CFL = sqrt(%g)\n", cfl2);
     exit(EXIT_FAILURE);
   }
+}
+
+int main(int argc, char* argv[])
+{
+  struct Context ctx;
+  process_cla(argc, argv, &ctx);
+  check_cfl(&ctx);
 
   {
-    FLOAT* grid = init_grid(N, N, N);
-    FLOAT* nextGrid = init_grid_zeros(N, N, N);
+    FLOAT* grid = init_grid(ctx.N, ctx.N, ctx.N);
+    FLOAT* nextGrid = init_grid_zeros(ctx.N, ctx.N, ctx.N);
 
     const double before = get_time();
 
-    get_zero_step(grid, N, N, N, &l);
-    get_first_step(nextGrid, grid, N, N, N, &l, T, K);
+    get_zero_step(grid, ctx.N, ctx.N, ctx.N, &ctx);
+    get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, &ctx);
 
-    for (INT t = 2; t <= K; ++t)
+    for (INT t = 2; t <= ctx.K; ++t)
     {
-      const FLOAT err = calc_next_step(&nextGrid, &grid, N, N, N, &l, tau, t);
+      const FLOAT err = calc_next_step(&nextGrid, &grid, ctx.N, ctx.N, ctx.N, &ctx, t);
       printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
     }
 

@@ -1,7 +1,7 @@
 NAME=Solver
 TRASH=*.o *~ o.*
 GENERATES=$(NAME) $(NAME)_omp
-CFLAGS=-lm -Wall -Wextra -O3
+CFLAGS=-lm -Wall -Wextra -O3 -std=gnu11
 .RECIPEPREFIX=:
 
 .PHONY: clean all
@@ -9,10 +9,10 @@ CFLAGS=-lm -Wall -Wextra -O3
 all: $(NAME) $(NAME)_omp
 
 $(NAME): main.c
-:   $(CC) -lm $(CFLAGS) $^ -o $@
+:   $(CC) $(CFLAGS) $^ -o $@
 
 $(NAME)_omp: main.c
-:   $(CC) -lm -fopenmp $(CFLAGS) $^ -o $@
+:   $(CC) -fopenmp $(CFLAGS) $^ -o $@
 
 clean:
 :		rm -rf $(TRASH) $(GENERATES)
