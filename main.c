@@ -3,6 +3,12 @@
 #include <stdlib.h>
 #include <errno.h>
 
+#ifdef _OPENMP
+#include <omp.h>
+#else
+#include <time.h>
+#endif
+
 #ifndef USE_FLOAT
 #define FLOAT double
 #define SIN sin
@@ -105,16 +111,30 @@ void process_cla(int argc, char* argv[], INT* N, struct L* L, FLOAT* T, INT* K)
   }
 }
 
-FLOAT* init_grid(INT Nx, INT Ny, INT Nz, const struct L* l)
+FLOAT* init_grid(INT Nx, INT Ny, INT Nz)
 {
-  // init is allocation + first step
   FLOAT* grid = (FLOAT*)malloc((Nx + 1) * (Ny + 1) * (Nz + 1) * sizeof(FLOAT));
   if (grid == NULL)
   {
     fprintf(stderr, "Memory allocation failed for grid\n");
     exit(EXIT_FAILURE);
   }
+  return grid;
+}
 
+FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
+{
+  FLOAT* grid = (FLOAT*)calloc((Nx + 1) * (Ny + 1) * (Nz + 1), sizeof(FLOAT));
+  if (grid == NULL)
+  {
+    fprintf(stderr, "Memory allocation failed for grid\n");
+    exit(EXIT_FAILURE);
+  }
+  return grid;
+}
+
+void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l)
+{
   const FLOAT hx = l->x / FLOAT_V(Nx);
   const FLOAT hy = l->y / FLOAT_V(Ny);
   const FLOAT hz = l->z / FLOAT_V(Nz);
@@ -130,19 +150,11 @@ FLOAT* init_grid(INT Nx, INT Ny, INT Nz, const struct L* l)
         grid[AT(i, j, k, Nx, Ny, Nz)] = analytical_solution(xi, yj, zk, FLOAT_V(0), l);
     }
   }
-
-  return grid;
 }
 
-FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l, FLOAT t, INT K)
+void get_first_step(
+  FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L* l, FLOAT t, INT K)
 {
-  FLOAT* next_grid = (FLOAT*)calloc((Nx + 1) * (Ny + 1) * (Nz + 1), sizeof(FLOAT));
-  if (next_grid == NULL)
-  {
-    fprintf(stderr, "Memory allocation failed for next_grid\n");
-    exit(EXIT_FAILURE);
-  }
-
   const FLOAT hx = l->x / FLOAT_V(Nx);
   const FLOAT hy = l->y / FLOAT_V(Ny);
   const FLOAT hz = l->z / FLOAT_V(Nz);
@@ -194,8 +206,6 @@ FLOAT* get_first_step(const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct L*
       next_grid[AT(0, j, k, Nx, Ny, Nz)] =
         next_grid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
-
-  return next_grid;
 }
 
 // assign cur_grid to prev_grid, save next value at cur_grid
@@ -220,8 +230,7 @@ FLOAT calc_next_step(
 
   INT i, j, k;
 
-  PRAGMA_OMP(omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError) collapse(3))
-
+  PRAGMA_OMP(omp parallel for private(i, j, k) shared(curGrid, prevGrid) reduction(max : maxError) collapse(2))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -261,6 +270,7 @@ FLOAT calc_next_step(
   }
 
 #if PERIODIC_X
+  PRAGMA_OMP(omp parallel for private(j, k) shared(nextGrid) collapse(2))
   for (j = 0; j <= Ny; ++j)
     for (k = 0; k <= Nz; ++k)
       nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
@@ -271,6 +281,17 @@ FLOAT calc_next_step(
   *cur_grid = nextGrid;
 
   return maxError;
+}
+
+double get_time()
+{
+#ifdef _OPENMP
+  return omp_get_wtime();
+#else
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + ts.tv_nsec * 1e-9;
+#endif
 }
 
 int main(int argc, char* argv[])
@@ -289,19 +310,27 @@ int main(int argc, char* argv[])
 
   if (cfl2 > FLOAT_V(1.0))
   {
-    fprintf(stderr, "Warning: stability condition violated!\n");
+    fprintf(stderr, "Error: stability condition violated! CFL = sqrt(%g)\n", cfl2);
+    exit(EXIT_FAILURE);
   }
 
   {
-    FLOAT* grid = init_grid(N, N, N, &l);
-    FLOAT* nextGrid = get_first_step(grid, N, N, N, &l, T, K);
+    FLOAT* grid = init_grid(N, N, N);
+    FLOAT* nextGrid = init_grid_zeros(N, N, N);
 
-    const FLOAT tau = T / FLOAT_V(K);
+    const double before = get_time();
+
+    get_zero_step(grid, N, N, N, &l);
+    get_first_step(nextGrid, grid, N, N, N, &l, T, K);
+
     for (INT t = 2; t <= K; ++t)
     {
       const FLOAT err = calc_next_step(&nextGrid, &grid, N, N, N, &l, tau, t);
       printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
     }
+
+    const double after = get_time();
+    printf("Total time: %g seconds\n", after - before);
 
     free(nextGrid);
     free(grid);
