@@ -40,7 +40,8 @@
 #define PERIODIC_Y 0
 #define PERIODIC_Z 1
 
-#define NEXT(AXIS, i, N) (PERIODIC_##AXIS ? (((i) + 1) % (N)) : ((i) + 1))
+#define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define NEXT(AXIS, i, N) (PERIODIC_##AXIS ? (((i) == (N) ? 1 : ((i) + 1))) : ((i) + 1))
 #define AXIS_CYCLE(AXIS, start, idx, N) for (idx = (start); idx < ((N) + (PERIODIC_##AXIS)); ++idx)
 #define PERIODIC_BOUNDARY(AXIS, idx, N) ((PERIODIC_##AXIS) ? ((idx) == 0 ? (N) : (idx)) : (idx))
 
@@ -87,36 +88,47 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
   }
 
   errno = 0;
-  ctx->N = STRTOI(argv[1], NULL, 10);
-  if (errno != 0 || ctx->N <= 0L)
   {
-    fprintf(stderr, "Invalid value for N: %s\n", argv[1]);
-    exit(EXIT_FAILURE);
-  }
-
-  FLOAT* l_value = (FLOAT*)&ctx->l;
-  for (int i = 0; i < 3; i++)
-  {
-    l_value[i] = STRTOF(argv[i + 2], NULL);
-    if (errno != 0 || l_value[i] <= FLOAT_V(0))
+    ctx->N = STRTOI(argv[1], NULL, 10);
+    if (errno != 0 || ctx->N <= 0L)
     {
-      fprintf(stderr, "Invalid value for L[%d]: %s\n", i, argv[i + 2]);
+      fprintf(stderr, "Invalid value for N: %s\n", argv[1]);
       exit(EXIT_FAILURE);
     }
   }
 
-  ctx->T = STRTOF(argv[5], NULL);
-  if (errno != 0 || ctx->T <= FLOAT_V(0))
   {
-    fprintf(stderr, "Invalid value for T: %s\n", argv[5]);
-    exit(EXIT_FAILURE);
+    FLOAT lValues[3];
+    for (int i = 0; i < 3; i++)
+    {
+      lValues[i] = STRTOF(argv[i + 2], NULL);
+      if (errno != 0 || lValues[i] <= FLOAT_V(0))
+      {
+        fprintf(stderr, "Invalid value for L[%d]: %s\n", i, argv[i + 2]);
+        exit(EXIT_FAILURE);
+      }
+    }
+    ctx->l.x = lValues[0];
+    ctx->l.y = lValues[1];
+    ctx->l.z = lValues[2];
   }
 
-  ctx->K = STRTOI(argv[6], NULL, 10);
-  if (errno != 0 || ctx->K <= 0L)
   {
-    fprintf(stderr, "Invalid value for K: %s\n", argv[6]);
-    exit(EXIT_FAILURE);
+    ctx->T = STRTOF(argv[5], NULL);
+    if (errno != 0 || ctx->T <= FLOAT_V(0))
+    {
+      fprintf(stderr, "Invalid value for T: %s\n", argv[5]);
+      exit(EXIT_FAILURE);
+    }
+  }
+
+  {
+    ctx->K = STRTOI(argv[6], NULL, 10);
+    if (errno != 0 || ctx->K <= 0L)
+    {
+      fprintf(stderr, "Invalid value for K: %s\n", argv[6]);
+      exit(EXIT_FAILURE);
+    }
   }
 
   ctx->at = calc_at(&ctx->l);
@@ -126,17 +138,6 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
   ctx->hz = ctx->l.z / FLOAT_V(ctx->N);
 
   ctx->tau = ctx->T / FLOAT_V(ctx->K);
-}
-
-static FLOAT* init_grid(INT Nx, INT Ny, INT Nz)
-{
-  FLOAT* grid = (FLOAT*)malloc((Nx + 1) * (Ny + 1) * (Nz + 1) * sizeof(FLOAT));
-  if (grid == NULL)
-  {
-    fprintf(stderr, "Memory allocation failed for grid\n");
-    exit(EXIT_FAILURE);
-  }
-  return grid;
 }
 
 static FLOAT* init_grid_zeros(INT Nx, INT Ny, INT Nz)
@@ -158,9 +159,9 @@ static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Cont
 
   INT i, j, k;
   PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k))
-  for (i = 0; i <= Nx; ++i)
-    for (j = 0; j <= Ny; ++j)
-      for (k = 0; k <= Nz; ++k)
+  for (i = 1 - PERIODIC_X; i < Nx + PERIODIC_X; ++i)
+    for (j = 1 - PERIODIC_Y; j < Ny + PERIODIC_Y; ++j)
+      for (k = 1 - PERIODIC_Z; k < Nz + PERIODIC_Z; ++k)
         grid[AT(i, j, k, Nx, Ny, Nz)] =
           analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), ctx);
 }
@@ -206,13 +207,14 @@ static void get_first_step(
       next_grid[AT(i, j, 0, Nx, Ny, Nz)] = next_grid[AT(i, j, Nz, Nx, Ny, Nz)];
 #endif
     }
+  }
 
 #if PERIODIC_Y
-    for (k = 0; k <= Nz; ++k)
-      next_grid[AT(i, 0, k, Nx, Ny, Nz)] =
-        next_grid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
+  AXIS_CYCLE(X, 1, i, Nx)
+  for (k = 0; k <= Nz; ++k)
+    next_grid[AT(i, 0, k, Nx, Ny, Nz)] =
+      next_grid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
-  }
 
 #if PERIODIC_X
   for (j = 0; j <= Ny; ++j)
@@ -268,20 +270,20 @@ static FLOAT calc_next_step(
 
         const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tCur, ctx);
         const FLOAT error = ABS(nextGrid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
-        if (error > maxError)
-          maxError = error;
+        maxError = MAX(maxError, error);
       }
 #if PERIODIC_Z
       nextGrid[AT(i, j, 0, Nx, Ny, Nz)] = nextGrid[AT(i, j, Nz, Nx, Ny, Nz)];
 #endif
     }
+  }
 
 #if PERIODIC_Y
-    for (k = 0; k <= Nz; ++k)
-      nextGrid[AT(i, 0, k, Nx, Ny, Nz)] =
-        nextGrid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
+  AXIS_CYCLE(X, 1, i, Nx)
+  for (k = 0; k <= Nz; ++k)
+    nextGrid[AT(i, 0, k, Nx, Ny, Nz)] =
+      nextGrid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
-  }
 
 #if PERIODIC_X
   PRAGMA_OMP(omp parallel for default(shared) private(j, k) collapse(2))
@@ -331,7 +333,7 @@ int main(int argc, char* argv[])
   check_cfl(&ctx);
 
   {
-    FLOAT* grid = init_grid(ctx.N, ctx.N, ctx.N);
+    FLOAT* grid = init_grid_zeros(ctx.N, ctx.N, ctx.N);
     FLOAT* nextGrid = init_grid_zeros(ctx.N, ctx.N, ctx.N);
 
     const double before = get_time();
