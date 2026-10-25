@@ -350,13 +350,13 @@ int main(int argc, char* argv[])
 
     get_zero_step(grid, ctx.N, ctx.N, ctx.N, &ctx);
     FLOAT maxError = get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, &ctx);
-    printf("Step %ld, max error: " FLOAT_FMT "\n", (INT)1, maxError);
+    // printf("Step %ld, max error: " FLOAT_FMT "\n", (INT)1, maxError);
 
     for (INT t = 2; t <= ctx.K; ++t)
     {
       const FLOAT err = calc_next_step(&nextGrid, &grid, ctx.N, ctx.N, ctx.N, &ctx, t);
       maxError = MAX(maxError, err);
-      printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
+      // printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
     }
 
     const double after = get_time();
