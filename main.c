@@ -342,6 +342,10 @@ int main(int argc, char* argv[])
   process_cla(argc, argv, &ctx);
   check_cfl(&ctx);
 
+#ifdef _OPENMP
+  printf("Running with OpenMP using %d threads\n", omp_get_max_threads());
+#endif
+
   {
     FLOAT* grid = init_grid_zeros(ctx.N, ctx.N, ctx.N);
     FLOAT* nextGrid = init_grid_zeros(ctx.N, ctx.N, ctx.N);
