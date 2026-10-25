@@ -166,7 +166,7 @@ static void get_zero_step(FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Cont
           analytical_solution(i * hx, j * hy, k * hz, FLOAT_V(0), ctx);
 }
 
-static void get_first_step(
+static FLOAT get_first_step(
   FLOAT* next_grid, const FLOAT* grid, INT Nx, INT Ny, INT Nz, const struct Context* ctx)
 {
   const FLOAT hx = ctx->hx;
@@ -181,8 +181,9 @@ static void get_first_step(
   const FLOAT halfTau2 = FLOAT_V(0.5) * tau * tau;
 
   INT i, j, k;
+  FLOAT maxError = FLOAT_V(0.0);
 
-  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k))
+  PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) reduction(max : maxError))
   AXIS_CYCLE(X, 1, i, Nx)
   {
     AXIS_CYCLE(Y, 1, j, Ny)
@@ -202,6 +203,10 @@ static void get_first_step(
           (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
 
         next_grid[AT(i, j, k, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
+
+        const FLOAT analytical = analytical_solution(i * hx, j * hy, k * hz, tau, ctx);
+        const FLOAT error = ABS(next_grid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
+        maxError = MAX(maxError, error);
       }
 #if PERIODIC_Z
       next_grid[AT(i, j, 0, Nx, Ny, Nz)] = next_grid[AT(i, j, Nz, Nx, Ny, Nz)];
@@ -210,6 +215,7 @@ static void get_first_step(
   }
 
 #if PERIODIC_Y
+  PRAGMA_OMP(omp parallel for default(shared) private(i, k))
   AXIS_CYCLE(X, 1, i, Nx)
   for (k = 0; k <= Nz; ++k)
     next_grid[AT(i, 0, k, Nx, Ny, Nz)] =
@@ -217,11 +223,14 @@ static void get_first_step(
 #endif
 
 #if PERIODIC_X
+  PRAGMA_OMP(omp parallel for default(shared) private(j, k))
   for (j = 0; j <= Ny; ++j)
     for (k = 0; k <= Nz; ++k)
       next_grid[AT(0, j, k, Nx, Ny, Nz)] =
         next_grid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
 #endif
+
+  return maxError;
 }
 
 // assign cur_grid to prev_grid, save next value at cur_grid
@@ -279,6 +288,7 @@ static FLOAT calc_next_step(
   }
 
 #if PERIODIC_Y
+  PRAGMA_OMP(omp parallel for default(shared) private(i, k))
   AXIS_CYCLE(X, 1, i, Nx)
   for (k = 0; k <= Nz; ++k)
     nextGrid[AT(i, 0, k, Nx, Ny, Nz)] =
@@ -286,7 +296,7 @@ static FLOAT calc_next_step(
 #endif
 
 #if PERIODIC_X
-  PRAGMA_OMP(omp parallel for default(shared) private(j, k) collapse(2))
+  PRAGMA_OMP(omp parallel for default(shared) private(j, k))
   for (j = 0; j <= Ny; ++j)
     for (k = 0; k <= Nz; ++k)
       nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
@@ -339,16 +349,19 @@ int main(int argc, char* argv[])
     const double before = get_time();
 
     get_zero_step(grid, ctx.N, ctx.N, ctx.N, &ctx);
-    get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, &ctx);
+    FLOAT maxError = get_first_step(nextGrid, grid, ctx.N, ctx.N, ctx.N, &ctx);
+    printf("Step %ld, max error: " FLOAT_FMT "\n", (INT)1, maxError);
 
     for (INT t = 2; t <= ctx.K; ++t)
     {
       const FLOAT err = calc_next_step(&nextGrid, &grid, ctx.N, ctx.N, ctx.N, &ctx, t);
+      maxError = MAX(maxError, err);
       printf("Step %ld, max error: " FLOAT_FMT "\n", t, err);
     }
 
     const double after = get_time();
     printf("Total time: %g seconds\n", after - before);
+    printf("Max error: " FLOAT_FMT "\n", maxError);
 
     free(nextGrid);
     free(grid);
