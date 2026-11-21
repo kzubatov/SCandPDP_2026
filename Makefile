@@ -16,10 +16,10 @@ WTIME=00:10
 
 all: $(NAME) $(NAME)_omp
 
-$(NAME): main.c
+$(NAME): main.c mpiStub.c helpers.h
 :   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
-$(NAME)_omp: main.c
+$(NAME)_omp: main.c mpiStub.c helpers.h
 :   $(CC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 test_local: all

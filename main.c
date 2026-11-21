@@ -1,7 +1,11 @@
+#include "helpers.h"
+
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
 #include <errno.h>
+
+#include <mpi.h>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -310,6 +314,11 @@ static void check_cfl(struct Context* const ctx)
 
 int main(int argc, char* argv[])
 {
+  {
+    const int code = MPI_Init(&argc, &argv);
+    G_ASSERTF(code == MPI_SUCCESS, "MPI_Init failed with %d!", code);
+  }
+
   struct Context ctx;
   process_cla(argc, argv, &ctx);
   check_cfl(&ctx);
@@ -343,6 +352,11 @@ int main(int argc, char* argv[])
     free(grid);
   }
   free(ctx.sinX);
+
+  {
+    int code = MPI_Finalize();
+    G_ASSERTF(code, "MPI_Finalize failed with code %d!", code);
+  }
 
   return 0;
 }
