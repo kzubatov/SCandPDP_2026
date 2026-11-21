@@ -41,8 +41,8 @@
 #define PERIODIC_Z 1
 
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
+#define PREV(AXIS, i, N) (PERIODIC_##AXIS ? (((i) == 0 ? ((N) - 1) : ((i) - 1))) : ((i) - 1))
 #define NEXT(AXIS, i, N) (PERIODIC_##AXIS ? (((i) == (N) ? 1 : ((i) + 1))) : ((i) + 1))
-#define AXIS_CYCLE(AXIS, start, idx, N) for (idx = (start); idx < ((N) + (PERIODIC_##AXIS)); ++idx)
 #define PERIODIC_BOUNDARY(AXIS, idx, N) ((PERIODIC_##AXIS) ? ((idx) == 0 ? (N) : (idx)) : (idx))
 
 #define AT(i, j, k, Nx, Ny, Nz) ((i) * ((Ny) + 1) * ((Nz) + 1) + (j) * ((Nz) + 1) + (k))
@@ -195,17 +195,17 @@ static FLOAT get_first_step(
   FLOAT maxError = FLOAT_V(0.0);
 
   PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
-  AXIS_CYCLE(X, 1, i, Nx)
+  for (i = 1 - PERIODIC_X; i < Nx + PERIODIC_X; ++i)
   {
-    AXIS_CYCLE(Y, 1, j, Ny)
+    for (j = 1 - PERIODIC_Y; j < Ny + PERIODIC_Y; ++j)
     {
-      AXIS_CYCLE(Z, 1, k, Nz)
+      for (k = 1 - PERIODIC_Z; k < Nz + PERIODIC_Z; ++k)
       {
-        const FLOAT phi_prev_i_jk = grid[AT(i - 1, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_prev_i_jk = grid[AT(PREV(X, i, Nx), j, k, Nx, Ny, Nz)];
         const FLOAT phi_next_i_jk = grid[AT(NEXT(X, i, Nx), j, k, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = grid[AT(i, j - 1, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_prev_jk = grid[AT(i, PREV(Y, j, Ny), k, Nx, Ny, Nz)];
         const FLOAT phi_i_next_jk = grid[AT(i, NEXT(Y, j, Ny), k, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = grid[AT(i, j, k - 1, Nx, Ny, Nz)];
+        const FLOAT phi_i_j_prev_k = grid[AT(i, j, PREV(Z, k, Nz), Nx, Ny, Nz)];
         const FLOAT phi_i_j_next_k = grid[AT(i, j, NEXT(Z, k, Nz), Nx, Ny, Nz)];
         const FLOAT phi_ijk = grid[AT(i, j, k, Nx, Ny, Nz)];
 
@@ -219,27 +219,8 @@ static FLOAT get_first_step(
         const FLOAT error = ABS(next_grid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
-#if PERIODIC_Z
-      next_grid[AT(i, j, 0, Nx, Ny, Nz)] = next_grid[AT(i, j, Nz, Nx, Ny, Nz)];
-#endif
     }
   }
-
-#if PERIODIC_Y
-  PRAGMA_OMP(omp parallel for default(shared) private(i, k))
-  AXIS_CYCLE(X, 1, i, Nx)
-  for (k = 0; k <= Nz; ++k)
-    next_grid[AT(i, 0, k, Nx, Ny, Nz)] =
-      next_grid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
-#endif
-
-#if PERIODIC_X
-  PRAGMA_OMP(omp parallel for default(shared) private(j, k))
-  for (j = 0; j <= Ny; ++j)
-    for (k = 0; k <= Nz; ++k)
-      next_grid[AT(0, j, k, Nx, Ny, Nz)] =
-        next_grid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
-#endif
 
   return maxError;
 }
@@ -267,17 +248,17 @@ static FLOAT calc_next_step(
   INT i, j, k;
 
   PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError) collapse(2))
-  AXIS_CYCLE(X, 1, i, Nx)
+  for (i = 1 - PERIODIC_X; i < Nx + PERIODIC_X; ++i)
   {
-    AXIS_CYCLE(Y, 1, j, Ny)
+    for (j = 1 - PERIODIC_Y; j < Ny + PERIODIC_Y; ++j)
     {
-      AXIS_CYCLE(Z, 1, k, Nz)
+      for (k = 1 - PERIODIC_Z; k < Nz + PERIODIC_Z; ++k)
       {
-        const FLOAT phi_prev_i_jk = curGrid[AT(i - 1, j, k, Nx, Ny, Nz)];
+        const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, i, Nx), j, k, Nx, Ny, Nz)];
         const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, i, Nx), j, k, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = curGrid[AT(i, j - 1, k, Nx, Ny, Nz)];
+        const FLOAT phi_i_prev_jk = curGrid[AT(i, PREV(Y, j, Ny), k, Nx, Ny, Nz)];
         const FLOAT phi_i_next_jk = curGrid[AT(i, NEXT(Y, j, Ny), k, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = curGrid[AT(i, j, k - 1, Nx, Ny, Nz)];
+        const FLOAT phi_i_j_prev_k = curGrid[AT(i, j, PREV(Z, k, Nz), Nx, Ny, Nz)];
         const FLOAT phi_i_j_next_k = curGrid[AT(i, j, NEXT(Z, k, Nz), Nx, Ny, Nz)];
         const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(i, j, k, Nx, Ny, Nz)];
         const FLOAT phi_ijk_prev = prevGrid[AT(i, j, k, Nx, Ny, Nz)];
@@ -291,27 +272,8 @@ static FLOAT calc_next_step(
         const FLOAT error = ABS(nextGrid[AT(i, j, k, Nx, Ny, Nz)] - analytical);
         maxError = MAX(maxError, error);
       }
-#if PERIODIC_Z
-      nextGrid[AT(i, j, 0, Nx, Ny, Nz)] = nextGrid[AT(i, j, Nz, Nx, Ny, Nz)];
-#endif
     }
   }
-
-#if PERIODIC_Y
-  PRAGMA_OMP(omp parallel for default(shared) private(i, k))
-  AXIS_CYCLE(X, 1, i, Nx)
-  for (k = 0; k <= Nz; ++k)
-    nextGrid[AT(i, 0, k, Nx, Ny, Nz)] =
-      nextGrid[AT(i, Ny, PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
-#endif
-
-#if PERIODIC_X
-  PRAGMA_OMP(omp parallel for default(shared) private(j, k))
-  for (j = 0; j <= Ny; ++j)
-    for (k = 0; k <= Nz; ++k)
-      nextGrid[AT(0, j, k, Nx, Ny, Nz)] =
-        nextGrid[AT(Nx, PERIODIC_BOUNDARY(Y, j, Ny), PERIODIC_BOUNDARY(Z, k, Nz), Nx, Ny, Nz)];
-#endif
 
   *prev_grid = curGrid;
   *cur_grid = nextGrid;
