@@ -16,9 +16,10 @@ WTIME=00:10
 MPI_PROCS=2 4 8
 HYBRID_THREADS=2 4 8
 
-.PHONY: clean all test_local test_polus test_correctness_local
+.PHONY: clean all test_local test_polus test_correctness_local \
+    run_starling run_starling_omp run_starling_mpi run_starling_omp_mpi
 
-all: $(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
+all: $(GENERATES)
 
 $(NAME): main.c mpiStub.c helpers.h
 :   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
@@ -69,6 +70,41 @@ test_polus: all
 :   $(call RUNS,128,pi,3.14159265358979)
 :   $(call RUNS,256,pi,3.14159265358979)
 :   $(call RUNS,512,pi,3.14159265358979)
+
+# Load mpi/mpich/4.3.0 before building MPI versions.
+SBATCH ?= sbatch
+STARLING_PARTITION ?= high
+
+define STARLING_RUNS
+@set -eu; \
+for L in $(LS); do \
+  if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
+  for N in $(GRIDS); do \
+    for P in $(2); do \
+      for H in $(3); do \
+        echo "== Starling $(1): N=$$N L=$$L MPI=$$P OMP=$$H"; \
+        $(SBATCH) -p $(STARLING_PARTITION) -n $$P -c $$H \
+          -t $(WTIME):00 --job-name=$(1) \
+          --output=results_starling_$(1)_$${N}_$${P}_$${H}_$${L}_$(T)_$(K)_%j.out \
+          --export=ALL,OMP_NUM_THREADS=$$H \
+          --wrap="srun ./$(1) $$N $$LV $$LV $$LV $(T) $(K)"; \
+      done; \
+    done; \
+  done; \
+done
+endef
+
+run_starling: $(NAME)
+:   $(call STARLING_RUNS,$(NAME),1,1)
+
+run_starling_omp: $(NAME)_omp
+:   $(call STARLING_RUNS,$(NAME)_omp,1,$(THREADS))
+
+run_starling_mpi: $(NAME)_mpi
+:   $(call STARLING_RUNS,$(NAME)_mpi,$(MPI_PROCS),1)
+
+run_starling_omp_mpi: $(NAME)_mpi_omp
+:   $(call STARLING_RUNS,$(NAME)_mpi_omp,$(MPI_PROCS),$(HYBRID_THREADS))
 
 clean:
 :		rm -rf $(TRASH) $(GENERATES)
