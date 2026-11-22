@@ -21,11 +21,11 @@ HYBRID_THREADS=2 4 8
 
 all: $(GENERATES)
 
-$(NAME): main.c mpiStub.c helpers.h
-:   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+$(NAME): main.c mpiStub.c helpers.h mpiStub.h
+:   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) -DMPI_STUB
 
-$(NAME)_omp: main.c mpiStub.c helpers.h
-:   $(CC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS)
+$(NAME)_omp: main.c mpiStub.c helpers.h mpiStub.h
+:   $(CC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS) -DMPI_STUB
 
 $(NAME)_mpi: main.c helpers.h
 :   $(MPICC) $(CFLAGS) $^ -o $@ $(LDLIBS)

@@ -5,8 +5,11 @@
 #include <stdlib.h>
 #include <errno.h>
 
+#ifdef MPI_STUB
+#include "mpiStub.h"
+#else
 #include <mpi.h>
-
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #else
