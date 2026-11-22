@@ -1,66 +1,48 @@
 #include "helpers.h"
+#include "mpiStub.h"
 
-#include <mpi.h>
 #include <time.h>
 
-struct ompi_predefined_communicator_t
-{
-}; // stub
-struct ompi_predefined_communicator_t ompi_mpi_comm_world = {};
-struct ompi_predefined_communicator_t ompi_mpi_comm_null = {};
-
-struct ompi_predefined_datatype_t
-{
-};
-struct ompi_predefined_datatype_t ompi_mpi_double = {};
-struct ompi_predefined_datatype_t ompi_mpi_float = {};
-struct ompi_predefined_datatype_t ompi_mpi_datatype_null = {};
-
-struct ompi_predefined_op_t
-{
-};
-struct ompi_predefined_op_t ompi_mpi_op_max = {};
-
-OMPI_DECLSPEC int MPI_Init(int* argc, char*** argv)
+int MPI_Init(int* argc, char*** argv)
 {
   G_UNUSED(argc);
   G_UNUSED(argv);
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Finalize()
+int MPI_Finalize()
 {
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC double MPI_Wtime()
+double MPI_Wtime()
 {
   struct timespec ts;
   clock_gettime(CLOCK_MONOTONIC, &ts);
   return ts.tv_sec + ts.tv_nsec * 1e-9;
 }
 
-OMPI_DECLSPEC int MPI_Comm_rank(MPI_Comm comm, int* rank)
+int MPI_Comm_rank(MPI_Comm comm, int* rank)
 {
   G_UNUSED(comm);
   *rank = 0;
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Comm_size(MPI_Comm comm, int* size)
+int MPI_Comm_size(MPI_Comm comm, int* size)
 {
   G_UNUSED(comm);
   *size = 1;
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Barrier(MPI_Comm comm)
+int MPI_Barrier(MPI_Comm comm)
 {
   G_UNUSED(comm);
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Dims_create(int nnodes, int ndims, int dims[])
+int MPI_Dims_create(int nnodes, int ndims, int dims[])
 {
   G_ASSERT(nnodes == 1);
   for (int i = 0; i < ndims; ++i)
@@ -68,7 +50,7 @@ OMPI_DECLSPEC int MPI_Dims_create(int nnodes, int ndims, int dims[])
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Cart_coords(MPI_Comm comm, int rank, int maxdims, int coords[])
+int MPI_Cart_coords(MPI_Comm comm, int rank, int maxdims, int coords[])
 {
   G_UNUSED(comm);
   G_ASSERT(rank == 0);
@@ -79,7 +61,7 @@ OMPI_DECLSPEC int MPI_Cart_coords(MPI_Comm comm, int rank, int maxdims, int coor
 
 int g_periods[3] = {0};
 
-OMPI_DECLSPEC int MPI_Cart_get(MPI_Comm comm, int maxdims, int dims[], int periods[], int coords[])
+int MPI_Cart_get(MPI_Comm comm, int maxdims, int dims[], int periods[], int coords[])
 {
   G_UNUSED(comm);
   G_ASSERT(maxdims <= 3);
@@ -92,7 +74,7 @@ OMPI_DECLSPEC int MPI_Cart_get(MPI_Comm comm, int maxdims, int dims[], int perio
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Cart_create(
+int MPI_Cart_create(
   MPI_Comm old_comm,
   int ndims,
   const int dims[],
@@ -109,7 +91,7 @@ OMPI_DECLSPEC int MPI_Cart_create(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Cart_shift(
+int MPI_Cart_shift(
   MPI_Comm comm, int direction, int disp, int* rank_source, int* rank_dest)
 {
   G_UNUSED(comm);
@@ -119,7 +101,7 @@ OMPI_DECLSPEC int MPI_Cart_shift(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Type_create_subarray(
+int MPI_Type_create_subarray(
   int ndims,
   const int size_array[],
   const int subsize_array[],
@@ -137,13 +119,13 @@ OMPI_DECLSPEC int MPI_Type_create_subarray(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Type_commit(MPI_Datatype* type)
+int MPI_Type_commit(MPI_Datatype* type)
 {
   G_UNUSED(type);
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Isend(
+int MPI_Isend(
   const void* buf,
   int count,
   MPI_Datatype datatype,
@@ -162,7 +144,7 @@ OMPI_DECLSPEC int MPI_Isend(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Irecv(
+int MPI_Irecv(
   void* buf,
   int count,
   MPI_Datatype datatype,
@@ -181,7 +163,7 @@ OMPI_DECLSPEC int MPI_Irecv(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Reduce(
+int MPI_Reduce(
   const void* sendbuf,
   void* recvbuf,
   int count,
@@ -208,7 +190,7 @@ OMPI_DECLSPEC int MPI_Reduce(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Waitall(
+int MPI_Waitall(
   int count, MPI_Request array_of_requests[], MPI_Status* array_of_statuses)
 {
   G_UNUSED(count);
@@ -217,13 +199,13 @@ OMPI_DECLSPEC int MPI_Waitall(
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Type_free(MPI_Datatype* type)
+int MPI_Type_free(MPI_Datatype* type)
 {
   G_UNUSED(type);
   return MPI_SUCCESS;
 }
 
-OMPI_DECLSPEC int MPI_Comm_free(MPI_Comm* comm)
+int MPI_Comm_free(MPI_Comm* comm)
 {
   G_UNUSED(comm);
   return MPI_SUCCESS;

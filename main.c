@@ -422,7 +422,7 @@ static void exchange_borders(
   }
 
 #if !MPI_OVERLAP
-  MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
+  MPI_Waitall(*count, requests, MPI_STATUSES_IGNORE);
 #endif
 }
 
