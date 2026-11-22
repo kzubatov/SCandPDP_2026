@@ -1,9 +1,11 @@
 NAME=Solver
 TRASH=*.o *~ o.*
-GENERATES=$(NAME) $(NAME)_omp
+GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
 CFLAGS=-Wall -Wextra -O3 -std=gnu11
 LDLIBS=-lm
 .RECIPEPREFIX=:
+MPICC=mpicc
+MPIEXEC=mpirun
 
 GRIDS=128 256 512
 LS=1 pi
@@ -11,16 +13,24 @@ THREADS=2 4 8
 T=0.01
 K=20
 WTIME=00:10
+MPI_PROCS=2 4 8
+HYBRID_THREADS=2 4 8
 
-.PHONY: clean all test_local test_polus
+.PHONY: clean all test_local test_polus test_correctness_local
 
-all: $(NAME) $(NAME)_omp
+all: $(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
 
 $(NAME): main.c mpiStub.c helpers.h
 :   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 $(NAME)_omp: main.c mpiStub.c helpers.h
 :   $(CC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS)
+
+$(NAME)_mpi: main.c helpers.h
+:   $(MPICC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+
+$(NAME)_mpi_omp: main.c helpers.h
+:   $(MPICC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS)
 
 test_local: all
 :   @for L in $(LS); do \
@@ -62,3 +72,31 @@ test_polus: all
 
 clean:
 :		rm -rf $(TRASH) $(GENERATES)
+
+test_correctness_local: all
+:   @set -eu; \
+:   tmp=$$(mktemp -d); \
+:   trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
+:   for L in $(LS); do \
+:     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
+:     for N in $(GRIDS); do \
+:       echo "== correctness N=$$N L=$$L"; \
+:       ./$(NAME) $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/reference"; \
+:       for P in $(THREADS); do \
+:         echo "  OpenMP threads=$$P"; \
+:         OMP_NUM_THREADS=$$P ./$(NAME)_omp $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:         diff -u "$$tmp/reference" "$$tmp/actual"; \
+:       done; \
+:       for P in $(MPI_PROCS); do \
+:         echo "  MPI processes=$$P"; \
+:         $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:         diff -u "$$tmp/reference" "$$tmp/actual"; \
+:         for H in $(HYBRID_THREADS); do \
+:           echo "  MPI+OpenMP processes=$$P threads=$$H"; \
+:           OMP_NUM_THREADS=$$H $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi_omp $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:           diff -u "$$tmp/reference" "$$tmp/actual"; \
+:         done; \
+:       done; \
+:     done; \
+:   done; \
+:   echo "All correctness checks passed"
