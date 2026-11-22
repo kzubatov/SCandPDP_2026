@@ -13,6 +13,10 @@
 #include <time.h>
 #endif
 
+#ifndef MPI_OVERLAP
+#define MPI_OVERLAP 1
+#endif
+
 #ifndef USE_FLOAT
 #define FLOAT double
 #define SIN sin
@@ -413,6 +417,10 @@ static void exchange_borders(
 
     MPI_Isend(grid, 1, send_slice[d], send_to[d], d, cube_comm, &requests[(*count)++]);
   }
+
+#if !MPI_OVERLAP
+  MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
+#endif
 }
 
 static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
@@ -456,17 +464,16 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
   int counter = 0;
   MPI_Request requests[12];
   exchange_borders(grid, &ctx, requests, &counter);
-  // MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
 
   PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
-  for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-  // for (i = iStart; i < iEnd; ++i)
+  for (i = iStart + MPI_OVERLAP * prevBufferXoffset; i < iEnd - MPI_OVERLAP * nextBufferXoffset;
+       ++i)
   {
-    for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
-    // for (j = jStart; j < jEnd; ++j)
+    for (j = jStart + MPI_OVERLAP * prevBufferYoffset; j < jEnd - MPI_OVERLAP * nextBufferYoffset;
+         ++j)
     {
-      for (k = kStart + prevBufferZoffset; k < kEnd - nextBufferZoffset; ++k)
-      // for (k = kStart; k < kEnd; ++k)
+      for (k = kStart + MPI_OVERLAP * prevBufferZoffset; k < kEnd - MPI_OVERLAP * nextBufferZoffset;
+           ++k)
       {
         const INT iGrid = i + prevBufferXoffset;
         const INT jGrid = j + prevBufferYoffset;
@@ -494,121 +501,131 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
     }
   }
 
+#if MPI_OVERLAP
   MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
 
-  for (int idx = 0; idx < 2; ++idx)
+  if (
+    prevBufferXoffset || nextBufferXoffset || prevBufferYoffset || nextBufferYoffset ||
+    prevBufferZoffset || nextBufferZoffset)
   {
-    const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
-    if (check == 0)
-      continue;
-    i = idx == 0 ? iStart : iEnd - 1;
+    PRAGMA_OMP(
+      omp parallel default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
 
-    PRAGMA_OMP(omp parallel for default(shared) private(j, k) firstprivate(ctx) reduction(max : maxError))
-    for (j = jStart; j < jEnd; ++j)
+    for (int idx = 0; idx < 2; ++idx)
     {
-      for (k = kStart; k < kEnd; ++k)
+      const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
+      if (check == 0)
+        continue;
+      i = idx == 0 ? iStart : iEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (j = jStart; j < jEnd; ++j)
       {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
+        for (k = kStart; k < kEnd; ++k)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
 
-        const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
 
-        const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
-          (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
-          (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
+          const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
+            (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
+            (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
 
-        next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
+          next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
 
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
-        const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
+          const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
+      }
+    }
+
+    for (int idx = 0; idx < 2; ++idx)
+    {
+      const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
+      if (check == 0)
+        continue;
+      j = idx == 0 ? jStart : jEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
+      {
+        for (k = kStart; k < kEnd; ++k)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
+
+          const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+
+          const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
+            (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
+            (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
+
+          next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
+
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
+          const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
+      }
+    }
+
+    for (int idx = 0; idx < 2; ++idx)
+    {
+      const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
+      if (check == 0)
+        continue;
+      k = idx == 0 ? kStart : kEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
+      {
+        for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
+
+          const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+
+          const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
+            (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
+            (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
+
+          next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
+
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
+          const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
       }
     }
   }
-
-  for (int idx = 0; idx < 2; ++idx)
-  {
-    const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
-    if (check == 0)
-      continue;
-    j = idx == 0 ? jStart : jEnd - 1;
-
-    PRAGMA_OMP(omp parallel for default(shared) private(i, k) firstprivate(ctx) reduction(max : maxError))
-    for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-    {
-      for (k = kStart; k < kEnd; ++k)
-      {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
-
-        const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-
-        const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
-          (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
-          (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
-
-        next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
-
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
-        const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
-      }
-    }
-  }
-
-  for (int idx = 0; idx < 2; ++idx)
-  {
-    const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
-    if (check == 0)
-      continue;
-    k = idx == 0 ? kStart : kEnd - 1;
-
-    PRAGMA_OMP(omp parallel for default(shared) private(i, j) firstprivate(ctx) reduction(max : maxError))
-    for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-    {
-      for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
-      {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
-
-        const FLOAT phi_prev_i_jk = grid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = grid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = grid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = grid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = grid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = grid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijk = grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-
-        const FLOAT laplacian = (phi_prev_i_jk - FLOAT_V(2.0) * phi_ijk + phi_next_i_jk) / hx2 +
-          (phi_i_prev_jk - FLOAT_V(2.0) * phi_ijk + phi_i_next_jk) / hy2 +
-          (phi_i_j_prev_k - FLOAT_V(2.0) * phi_ijk + phi_i_j_next_k) / hz2;
-
-        next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] = phi_ijk + halfTau2 * laplacian;
-
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tau, &ctx);
-        const FLOAT error = ABS(next_grid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
-      }
-    }
-  }
+#endif
 
   FLOAT maxErrorRecv = maxError;
   const MPI_Datatype mpiFloatType = sizeof(FLOAT) == 4 ? MPI_FLOAT : MPI_DOUBLE;
@@ -663,17 +680,16 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
   int counter = 0;
   MPI_Request requests[12];
   exchange_borders(curGrid, &ctx, requests, &counter);
-  // MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
 
   PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError) collapse(2))
-  for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-  // for (i = iStart; i < iEnd; ++i)
+  for (i = iStart + MPI_OVERLAP * prevBufferXoffset; i < iEnd - MPI_OVERLAP * nextBufferXoffset;
+       ++i)
   {
-    for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
-    // for (j = jStart; j < jEnd; ++j)
+    for (j = jStart + MPI_OVERLAP * prevBufferYoffset; j < jEnd - MPI_OVERLAP * nextBufferYoffset;
+         ++j)
     {
-      for (k = kStart + prevBufferZoffset; k < kEnd - nextBufferZoffset; ++k)
-      // for (k = kStart; k < kEnd; ++k)
+      for (k = kStart + MPI_OVERLAP * prevBufferZoffset; k < kEnd - MPI_OVERLAP * nextBufferZoffset;
+           ++k)
       {
         const INT iGrid = i + prevBufferXoffset;
         const INT jGrid = j + prevBufferYoffset;
@@ -702,124 +718,134 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
     }
   }
 
+#if MPI_OVERLAP
   MPI_Waitall(counter, requests, MPI_STATUSES_IGNORE);
 
-  for (int idx = 0; idx < 2; ++idx)
+  if (
+    prevBufferXoffset || nextBufferXoffset || prevBufferYoffset || nextBufferYoffset ||
+    prevBufferZoffset || nextBufferZoffset)
   {
-    const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
-    if (check == 0)
-      continue;
-    i = idx == 0 ? iStart : iEnd - 1;
+    PRAGMA_OMP(
+      omp parallel default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
 
-    PRAGMA_OMP(omp parallel for default(shared) private(j, k) firstprivate(ctx) reduction(max : maxError))
-    for (j = jStart; j < jEnd; ++j)
+    for (int idx = 0; idx < 2; ++idx)
     {
-      for (k = kStart; k < kEnd; ++k)
+      const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
+      if (check == 0)
+        continue;
+      i = idx == 0 ? iStart : iEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (j = jStart; j < jEnd; ++j)
       {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
+        for (k = kStart; k < kEnd; ++k)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
 
-        const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
 
-        const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
-          (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
-          (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
-        nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
-          tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
+          const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
+            (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
+            (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
+          nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
+            tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
 
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
-        const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
+          const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
+      }
+    }
+
+    for (int idx = 0; idx < 2; ++idx)
+    {
+      const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
+      if (check == 0)
+        continue;
+      j = idx == 0 ? jStart : jEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
+      {
+        for (k = kStart; k < kEnd; ++k)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
+
+          const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+
+          const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
+            (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
+            (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
+          nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
+            tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
+
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
+          const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
+      }
+    }
+
+    for (int idx = 0; idx < 2; ++idx)
+    {
+      const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
+      if (check == 0)
+        continue;
+      k = idx == 0 ? kStart : kEnd - 1;
+
+      PRAGMA_OMP(omp for)
+      for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
+      {
+        for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
+        {
+          const INT iGrid = i + prevBufferXoffset;
+          const INT jGrid = j + prevBufferYoffset;
+          const INT kGrid = k + prevBufferZoffset;
+
+          const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
+          const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+          const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
+
+          const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
+            (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
+            (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
+          nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
+            tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
+
+          const FLOAT analytical = analytical_solution(
+            ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
+          const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
+          maxError = MAX(maxError, error);
+        }
       }
     }
   }
-
-  for (int idx = 0; idx < 2; ++idx)
-  {
-    const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
-    if (check == 0)
-      continue;
-    j = idx == 0 ? jStart : jEnd - 1;
-
-    PRAGMA_OMP(omp parallel for default(shared) private(i, k) firstprivate(ctx) reduction(max : maxError))
-    for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-    {
-      for (k = kStart; k < kEnd; ++k)
-      {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
-
-        const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-
-        const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
-          (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
-          (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
-        nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
-          tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
-
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
-        const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
-      }
-    }
-  }
-
-  for (int idx = 0; idx < 2; ++idx)
-  {
-    const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
-    if (check == 0)
-      continue;
-    k = idx == 0 ? kStart : kEnd - 1;
-
-    PRAGMA_OMP(omp parallel for default(shared) private(i, j) firstprivate(ctx) reduction(max : maxError))
-    for (i = iStart + prevBufferXoffset; i < iEnd - nextBufferXoffset; ++i)
-    {
-      for (j = jStart + prevBufferYoffset; j < jEnd - nextBufferYoffset; ++j)
-      {
-        const INT iGrid = i + prevBufferXoffset;
-        const INT jGrid = j + prevBufferYoffset;
-        const INT kGrid = k + prevBufferZoffset;
-
-        const FLOAT phi_prev_i_jk = curGrid[AT(PREV(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_next_i_jk = curGrid[AT(NEXT(X, iGrid, Nx), jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_prev_jk = curGrid[AT(iGrid, PREV(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_next_jk = curGrid[AT(iGrid, NEXT(Y, jGrid, Ny), kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_i_j_prev_k = curGrid[AT(iGrid, jGrid, PREV(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_i_j_next_k = curGrid[AT(iGrid, jGrid, NEXT(Z, kGrid, Nz), Nx, Ny, Nz)];
-        const FLOAT phi_ijkTwice = FLOAT_V(2) * curGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-        const FLOAT phi_ijk_prev = prevGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)];
-
-        const FLOAT laplacian = (phi_prev_i_jk - phi_ijkTwice + phi_next_i_jk) * hx2Inv +
-          (phi_i_prev_jk - phi_ijkTwice + phi_i_next_jk) * hy2Inv +
-          (phi_i_j_prev_k - phi_ijkTwice + phi_i_j_next_k) * hz2Inv;
-        nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] =
-          tau2 * laplacian + phi_ijkTwice - phi_ijk_prev;
-
-        const FLOAT analytical = analytical_solution(
-          ctx.info.x_offset + i, ctx.info.y_offset + j, ctx.info.z_offset + k, tCur, &ctx);
-        const FLOAT error = ABS(nextGrid[AT(iGrid, jGrid, kGrid, Nx, Ny, Nz)] - analytical);
-        maxError = MAX(maxError, error);
-      }
-    }
-  }
+#endif
 
   *prev_grid = curGrid;
   *cur_grid = nextGrid;
