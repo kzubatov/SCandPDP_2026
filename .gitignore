@@ -1,3 +1,6 @@
 polus_openmp_results
 .vscode
 gt
+*.tar.gz
+starling_results
+starling.md
