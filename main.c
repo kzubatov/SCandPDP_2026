@@ -87,6 +87,7 @@ struct Context
   struct SubBlockInfo info;
   struct TransferInfo send_to;
   struct TransferInfo recv_from;
+  int wrap_send_to[3];
   INT N, K;
   FLOAT T;
   struct L l;
@@ -108,7 +109,8 @@ enum
   Y_NEXT,
   Z_PREV,
   Z_NEXT,
-  FACE_COUNT
+  FACE_COUNT,
+  MAX_HALO_REQUESTS = 2 * FACE_COUNT + 3
 };
 
 MPI_Datatype send_slice[FACE_COUNT];
@@ -215,6 +217,16 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
   int periods[3];
   MPI_Cart_get(cube_comm, 3, dims, periods, coords);
 
+  for (int d = 0; d < 3; ++d)
+  {
+    if (dims[d] > ctx->N)
+    {
+      fprintf(stderr, "MPI grid has more blocks than grid intervals along axis %d\n", d);
+      MPI_Finalize();
+      exit(EXIT_FAILURE);
+    }
+  }
+
   partition(ctx->N, dims[0], coords[0], &ctx->info.x_offset, &ctx->info.x_len);
   partition(ctx->N, dims[1], coords[1], &ctx->info.y_offset, &ctx->info.y_len);
   partition(ctx->N, dims[2], coords[2], &ctx->info.z_offset, &ctx->info.z_len);
@@ -290,10 +302,30 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
 
   const int prev[3] = {ctx->recv_from.x_prev, ctx->recv_from.y_prev, ctx->recv_from.z_prev};
 
-  const int next[3] = {ctx->recv_from.x_next, ctx->recv_from.y_next, ctx->recv_from.z_next};
+  int* const send_prev[3] = {&ctx->send_to.x_prev, &ctx->send_to.y_prev, &ctx->send_to.z_prev};
+  int* const recv_next[3] = {
+    &ctx->recv_from.x_next, &ctx->recv_from.y_next, &ctx->recv_from.z_next};
 
   for (int d = 0; d < 3; ++d)
   {
+    ctx->wrap_send_to[d] = MPI_PROC_NULL;
+    if (periods[d] && dims[d] > 1 && ctx->N == dims[d])
+    {
+      // The first block owns only node 0. Send node 1 directly from the second block.
+      if (coords[d] == 0)
+        *send_prev[d] = MPI_PROC_NULL;
+      if (coords[d] == 1)
+      {
+        int unused;
+        MPI_Cart_shift(cube_comm, d, 2, &ctx->wrap_send_to[d], &unused);
+      }
+      if (coords[d] == dims[d] - 1)
+      {
+        int unused;
+        MPI_Cart_shift(cube_comm, d, 2, &unused, recv_next[d]);
+      }
+    }
+
     int subsizes[3] = {owned[0], owned[1], owned[2]};
     int starts[3] = {swapPrev[0], swapPrev[1], swapPrev[2]};
 
@@ -306,14 +338,17 @@ static void process_cla(int argc, char* argv[], struct Context* ctx)
 
     if (prev[d] != MPI_PROC_NULL)
     {
-      starts[d] = swapPrev[d] + (periods[d] && coords[d] == 0 ? 1 : 0);
-      create_slice(sizes, subsizes, starts, base_type, &send_slice[2 * d]);
+      if (*send_prev[d] != MPI_PROC_NULL)
+      {
+        starts[d] = swapPrev[d] + (periods[d] && coords[d] == 0 ? 1 : 0);
+        create_slice(sizes, subsizes, starts, base_type, &send_slice[2 * d]);
+      }
 
       starts[d] = 0;
       create_slice(sizes, subsizes, starts, base_type, &recv_slice[2 * d]);
     }
 
-    if (next[d] != MPI_PROC_NULL)
+    if (*recv_next[d] != MPI_PROC_NULL)
     {
       starts[d] = swapPrev[d] + len[d] - 1;
       create_slice(sizes, subsizes, starts, base_type, &send_slice[2 * d + 1]);
@@ -419,10 +454,27 @@ static void exchange_borders(
     MPI_Isend(grid, 1, send_slice[d], send_to[d], d, cube_comm, &requests[(*count)++]);
   }
 
+  for (int d = 0; d < 3; ++d)
+  {
+    if (ctx->wrap_send_to[d] != MPI_PROC_NULL)
+    {
+      MPI_Isend(
+        grid, 1, send_slice[2 * d], ctx->wrap_send_to[d], 2 * d, cube_comm, &requests[(*count)++]);
+    }
+  }
+
 #if !MPI_OVERLAP
   MPI_Waitall(*count, requests, MPI_STATUSES_IGNORE);
 #endif
 }
+
+#if MPI_OVERLAP
+static int should_update_face(INT start, INT end, int has_prev, int has_next, int side)
+{
+  // An empty interval has no faces, and both sides of a one-node interval share a face.
+  return start < end && (side == 0 ? has_prev : has_next && (!has_prev || end - start > 1));
+}
+#endif
 
 static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
 {
@@ -463,7 +515,7 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
   FLOAT maxError = FLOAT_V(0.0);
 
   int counter = 0;
-  MPI_Request requests[12];
+  MPI_Request requests[MAX_HALO_REQUESTS];
   exchange_borders(grid, &ctx, requests, &counter);
 
   PRAGMA_OMP(omp parallel for collapse(2) default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
@@ -509,13 +561,13 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
     prevBufferXoffset || nextBufferXoffset || prevBufferYoffset || nextBufferYoffset ||
     prevBufferZoffset || nextBufferZoffset)
   {
-    PRAGMA_OMP(
-      omp parallel default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
+    PRAGMA_OMP(omp parallel default(shared) private(i, j, k) firstprivate(ctx)
+                 reduction(max
+                           : maxError))
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
-      if (check == 0)
+      if (!should_update_face(iStart, iEnd, prevBufferXoffset, nextBufferXoffset, idx))
         continue;
       i = idx == 0 ? iStart : iEnd - 1;
 
@@ -552,8 +604,7 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
-      if (check == 0)
+      if (!should_update_face(jStart, jEnd, prevBufferYoffset, nextBufferYoffset, idx))
         continue;
       j = idx == 0 ? jStart : jEnd - 1;
 
@@ -590,8 +641,7 @@ static FLOAT get_first_step(FLOAT* next_grid, FLOAT* grid, struct Context ctx)
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
-      if (check == 0)
+      if (!should_update_face(kStart, kEnd, prevBufferZoffset, nextBufferZoffset, idx))
         continue;
       k = idx == 0 ? kStart : kEnd - 1;
 
@@ -679,7 +729,7 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
   INT i, j, k;
 
   int counter = 0;
-  MPI_Request requests[12];
+  MPI_Request requests[MAX_HALO_REQUESTS];
   exchange_borders(curGrid, &ctx, requests, &counter);
 
   PRAGMA_OMP(omp parallel for default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError) collapse(2))
@@ -726,13 +776,13 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
     prevBufferXoffset || nextBufferXoffset || prevBufferYoffset || nextBufferYoffset ||
     prevBufferZoffset || nextBufferZoffset)
   {
-    PRAGMA_OMP(
-      omp parallel default(shared) private(i, j, k) firstprivate(ctx) reduction(max : maxError))
+    PRAGMA_OMP(omp parallel default(shared) private(i, j, k) firstprivate(ctx)
+                 reduction(max
+                           : maxError))
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferXoffset : nextBufferXoffset;
-      if (check == 0)
+      if (!should_update_face(iStart, iEnd, prevBufferXoffset, nextBufferXoffset, idx))
         continue;
       i = idx == 0 ? iStart : iEnd - 1;
 
@@ -770,8 +820,7 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferYoffset : nextBufferYoffset;
-      if (check == 0)
+      if (!should_update_face(jStart, jEnd, prevBufferYoffset, nextBufferYoffset, idx))
         continue;
       j = idx == 0 ? jStart : jEnd - 1;
 
@@ -809,8 +858,7 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
 
     for (int idx = 0; idx < 2; ++idx)
     {
-      const int check = idx == 0 ? prevBufferZoffset : nextBufferZoffset;
-      if (check == 0)
+      if (!should_update_face(kStart, kEnd, prevBufferZoffset, nextBufferZoffset, idx))
         continue;
       k = idx == 0 ? kStart : kEnd - 1;
 
