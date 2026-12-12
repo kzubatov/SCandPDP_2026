@@ -1,6 +1,7 @@
 NAME=Solver
 TRASH=*.o *~ o.*
 GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
+CORRECTNESS_GENERATES=$(addsuffix _correctness,$(GENERATES))
 CFLAGS=-Wall -Wextra -O3 -std=gnu11
 LDLIBS=-lm
 .RECIPEPREFIX=:
@@ -21,17 +22,19 @@ HYBRID_THREADS=2 4 8
 
 all: $(GENERATES)
 
-$(NAME): main.c mpiStub.c helpers.h mpiStub.h
-:   $(CC) $(CFLAGS) $^ -o $@ $(LDLIBS) -DMPI_STUB
+$(CORRECTNESS_GENERATES): private override CPPFLAGS += -DTEST_CORRECTNESS
 
-$(NAME)_omp: main.c mpiStub.c helpers.h mpiStub.h
-:   $(CC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS) -DMPI_STUB
+$(NAME) $(NAME)_correctness: main.c mpiStub.c helpers.h mpiStub.h
+:   $(CC) $(CPPFLAGS) $(CFLAGS) -DMPI_STUB $(filter %.c,$^) -o $@ $(LDLIBS)
 
-$(NAME)_mpi: main.c helpers.h
-:   $(MPICC) $(CFLAGS) $^ -o $@ $(LDLIBS)
+$(NAME)_omp $(NAME)_omp_correctness: main.c mpiStub.c helpers.h mpiStub.h
+:   $(CC) $(CPPFLAGS) $(CFLAGS) -fopenmp -DMPI_STUB $(filter %.c,$^) -o $@ $(LDLIBS)
 
-$(NAME)_mpi_omp: main.c helpers.h
-:   $(MPICC) -fopenmp $(CFLAGS) $^ -o $@ $(LDLIBS)
+$(NAME)_mpi $(NAME)_mpi_correctness: main.c helpers.h
+:   $(MPICC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDLIBS)
+
+$(NAME)_mpi_omp $(NAME)_mpi_omp_correctness: main.c helpers.h
+:   $(MPICC) $(CPPFLAGS) $(CFLAGS) -fopenmp $(filter %.c,$^) -o $@ $(LDLIBS)
 
 test_local: all
 :   @for L in $(LS); do \
@@ -107,9 +110,9 @@ run_starling_omp_mpi: $(NAME)_mpi_omp
 :   $(call STARLING_RUNS,$(NAME)_mpi_omp,$(MPI_PROCS),$(HYBRID_THREADS))
 
 clean:
-:		rm -rf $(TRASH) $(GENERATES)
+:		rm -rf $(TRASH) $(GENERATES) $(CORRECTNESS_GENERATES)
 
-test_correctness_local: all
+test_correctness_local: $(CORRECTNESS_GENERATES)
 :   @set -eu; \
 :   tmp=$$(mktemp -d); \
 :   trap 'rm -rf "$$tmp"' EXIT HUP INT TERM; \
@@ -117,19 +120,19 @@ test_correctness_local: all
 :     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
 :     for N in $(GRIDS); do \
 :       echo "== correctness N=$$N L=$$L"; \
-:       ./$(NAME) $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/reference"; \
+:       ./$(NAME)_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/reference"; \
 :       for P in $(THREADS); do \
 :         echo "  OpenMP threads=$$P"; \
-:         OMP_NUM_THREADS=$$P ./$(NAME)_omp $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:         OMP_NUM_THREADS=$$P ./$(NAME)_omp_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
 :         diff -u "$$tmp/reference" "$$tmp/actual"; \
 :       done; \
 :       for P in $(MPI_PROCS); do \
 :         echo "  MPI processes=$$P"; \
-:         $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:         $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
 :         diff -u "$$tmp/reference" "$$tmp/actual"; \
 :         for H in $(HYBRID_THREADS); do \
 :           echo "  MPI+OpenMP processes=$$P threads=$$H"; \
-:           OMP_NUM_THREADS=$$H $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi_omp $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:           OMP_NUM_THREADS=$$H $(MPIEXEC) --oversubscribe -np $$P ./$(NAME)_mpi_omp_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
 :           diff -u "$$tmp/reference" "$$tmp/actual"; \
 :         done; \
 :       done; \

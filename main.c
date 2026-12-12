@@ -12,8 +12,6 @@
 #endif
 #ifdef _OPENMP
 #include <omp.h>
-#else
-#include <time.h>
 #endif
 
 #ifndef MPI_OVERLAP
@@ -860,7 +858,8 @@ static FLOAT calc_next_step(FLOAT** cur_grid, FLOAT** prev_grid, struct Context 
   return maxErrorRecv;
 }
 
-static double get_time()
+#ifndef TEST_CORRECTNESS
+static double get_time(void)
 {
 #ifdef _OPENMP
   return omp_get_wtime();
@@ -868,6 +867,7 @@ static double get_time()
   return MPI_Wtime();
 #endif
 }
+#endif
 
 static void check_cfl(struct Context* const ctx)
 {
@@ -891,10 +891,10 @@ static void print_proc_info(int mpi_size, int mpi_rank)
   {
     if (mpi_size > 1)
     {
-      printf("Running with %d MPI processes\n", mpi_size);
+      PRINT_VERBOSE("Running with %d MPI processes\n", mpi_size);
     }
 #ifdef _OPENMP
-    printf("Running with OpenMP using %d threads\n", omp_get_max_threads());
+    PRINT_VERBOSE("Running with OpenMP using %d threads\n", omp_get_max_threads());
 #endif
   }
   MPI_Barrier(MPI_COMM_WORLD);
@@ -925,7 +925,7 @@ int main(int argc, char* argv[])
 
   if (myrank == 0 && size > 1)
   {
-    printf("MPI Grid (XYZ) (%d, %d, %d)\n", dims[0], dims[1], dims[2]);
+    PRINT_VERBOSE("MPI Grid (XYZ) (%d, %d, %d)\n", dims[0], dims[1], dims[2]);
   }
   MPI_Barrier(MPI_COMM_WORLD);
 
@@ -948,7 +948,9 @@ int main(int argc, char* argv[])
     FLOAT* grid = init_grid_zeros(&ctx);
     FLOAT* nextGrid = init_grid_zeros(&ctx);
 
+#ifndef TEST_CORRECTNESS
     const double before = get_time();
+#endif
 
     get_zero_step(grid, ctx);
     FLOAT maxError = get_first_step(nextGrid, grid, ctx);
@@ -965,13 +967,17 @@ int main(int argc, char* argv[])
       // MPI_Barrier(cube_comm);
     }
 
+#ifndef TEST_CORRECTNESS
     const double after = get_time();
     const double myTimeTotal = after - before;
     double timeTotal = myTimeTotal;
     MPI_Reduce(&myTimeTotal, &timeTotal, 1, MPI_DOUBLE, MPI_MAX, 0, cube_comm);
     if (myrank == 0)
+      PRINT_TIME("Total time: %g seconds\n", timeTotal);
+#endif
+
+    if (myrank == 0)
     {
-      printf("Total time: %g seconds\n", timeTotal);
       printf("Max error: " FLOAT_FMT "\n", maxError);
     }
     MPI_Barrier(cube_comm);
