@@ -27,6 +27,7 @@ T=0.01
 K=20
 WTIME=00:10
 MPI_PROCS=2 4 8
+CUDA_MPI_PROCS ?= 1
 HYBRID_THREADS=2 4 8
 
 .PHONY: clean all test_local test_polus test_correctness_local \
@@ -74,9 +75,9 @@ test_local: all
 :         OMP_NUM_THREADS=$$P ./$(NAME)_omp $$N $$LV $$LV $$LV $(T) $(K) \
 :           > results_local_$${N}_$${P}_$${L}_$(T)_$(K).txt || exit 1; \
 :       done; \
-:       echo "== local N=$$N L=$$L MPI+CUDA processes=1"; \
-:       $(MPIEXEC) -np 1 ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K) \
-:         > results_local_$${N}_mpi_cuda_1_$${L}_$(T)_$(K).txt || exit 1; \
+:       echo "== local N=$$N L=$$L MPI+CUDA processes=$(CUDA_MPI_PROCS)"; \
+:       $(MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K) \
+:         > results_local_$${N}_mpi_cuda_$(CUDA_MPI_PROCS)_$${L}_$(T)_$(K).txt || exit 1; \
 :     done; \
 :   done
 
@@ -165,8 +166,8 @@ test_correctness_local: $(CORRECTNESS_GENERATES)
 :           diff -u "$$tmp/reference" "$$tmp/actual"; \
 :         done; \
 :       done; \
-:       echo "  MPI+CUDA processes=1"; \
-:       $(MPIEXEC) -np 1 ./$(NAME)_mpi_cuda_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:       echo "  MPI+CUDA processes=$(CUDA_MPI_PROCS)"; \
+:       $(MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
 :       LC_ALL=C awk -v atol="$(CUDA_ERROR_ATOL)" ' \
 :         NF != 3 || $$1 != "Max" || $$2 != "error:" || \
 :           $$3 !~ /^[0-9]+([.][0-9]*)?([eE][+-]?[0-9]+)?$$/ { invalid = 1; next } \
