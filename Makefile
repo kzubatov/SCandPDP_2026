@@ -2,6 +2,8 @@ NAME=Solver
 TRASH=*.o *~ o.*
 GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
 CORRECTNESS_GENERATES=$(addsuffix _correctness,$(GENERATES))
+CPU_SOURCES=main.c solver.c solver_cpu.c
+CPU_HEADERS=solver.h solver_internal.h helpers.h
 CFLAGS=-Wall -Wextra -O3 -std=gnu11
 LDLIBS=-lm
 .RECIPEPREFIX=:
@@ -24,16 +26,16 @@ all: $(GENERATES)
 
 $(CORRECTNESS_GENERATES): private override CPPFLAGS += -DTEST_CORRECTNESS
 
-$(NAME) $(NAME)_correctness: main.c mpiStub.c helpers.h mpiStub.h
+$(NAME) $(NAME)_correctness: $(CPU_SOURCES) $(CPU_HEADERS) mpiStub.c mpiStub.h
 :   $(CC) $(CPPFLAGS) $(CFLAGS) -DMPI_STUB $(filter %.c,$^) -o $@ $(LDLIBS)
 
-$(NAME)_omp $(NAME)_omp_correctness: main.c mpiStub.c helpers.h mpiStub.h
+$(NAME)_omp $(NAME)_omp_correctness: $(CPU_SOURCES) $(CPU_HEADERS) mpiStub.c mpiStub.h
 :   $(CC) $(CPPFLAGS) $(CFLAGS) -fopenmp -DMPI_STUB $(filter %.c,$^) -o $@ $(LDLIBS)
 
-$(NAME)_mpi $(NAME)_mpi_correctness: main.c helpers.h
+$(NAME)_mpi $(NAME)_mpi_correctness: $(CPU_SOURCES) $(CPU_HEADERS)
 :   $(MPICC) $(CPPFLAGS) $(CFLAGS) $(filter %.c,$^) -o $@ $(LDLIBS)
 
-$(NAME)_mpi_omp $(NAME)_mpi_omp_correctness: main.c helpers.h
+$(NAME)_mpi_omp $(NAME)_mpi_omp_correctness: $(CPU_SOURCES) $(CPU_HEADERS)
 :   $(MPICC) $(CPPFLAGS) $(CFLAGS) -fopenmp $(filter %.c,$^) -o $@ $(LDLIBS)
 
 test_local: all
