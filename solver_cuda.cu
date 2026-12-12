@@ -1,6 +1,8 @@
 #include "solver_internal.h"
+#include "helpers.h"
 
-#include <cuda_runtime.h>
+#include <mpi-ext.h>
+
 #include <limits.h>
 #include <stdio.h>
 #include <stdint.h>
@@ -72,6 +74,35 @@ static void check_cuda(cudaError_t status, const char* call)
 }
 
 #define CUDA_CHECK(call) check_cuda((call), #call)
+
+static bool mpi_supports_cuda(void)
+{
+#if defined(MPIX_CUDA_AWARE_SUPPORT) && MPIX_CUDA_AWARE_SUPPORT
+  return MPIX_Query_cuda_support() == 1;
+#else
+  return false;
+#endif
+}
+
+static bool select_halo_transfer(int rank)
+{
+  const bool supported = mpi_supports_cuda();
+#ifdef FORCE_HOST_TRANSFER
+  const bool forced = true;
+#else
+  const bool forced = false;
+#endif
+  const bool direct = !forced && supported;
+  if (rank == 0)
+  {
+    PRINT_VERBOSE(
+      "CUDA buffer support in MPI: %s. Halo transfer: %s%s\n",
+      supported ? "available" : "unavailable",
+      direct ? "device buffers" : "pinned host buffers",
+      forced ? " (FORCE_HOST_TRANSFER)" : "");
+  }
+  return direct;
+}
 
 static void select_device(MPI_Comm comm)
 {
@@ -160,7 +191,7 @@ static bool empty_box(const struct SolverBox& box)
   return box.begin[0] >= box.end[0] || box.begin[1] >= box.end[1] || box.begin[2] >= box.end[2];
 }
 
-static void create_halos(SolverBackend* backend)
+static void create_halos(SolverBackend* backend, bool direct)
 {
   const struct SolverDomain* domain = backend->domain;
   const size_t strides[] = {(size_t)domain->size[1] * domain->size[2], (size_t)domain->size[2], 1};
@@ -195,13 +226,15 @@ static void create_halos(SolverBackend* backend)
     if (remote_send)
     {
       CUDA_CHECK(cudaMalloc(&halo.device_send, bytes));
-      CUDA_CHECK(cudaMallocHost(&halo.host_send, bytes));
+      if (!direct)
+        CUDA_CHECK(cudaMallocHost(&halo.host_send, bytes));
       backend->has_remote_sends = true;
     }
     if (remote_recv)
     {
       CUDA_CHECK(cudaMalloc(&halo.device_recv, bytes));
-      CUDA_CHECK(cudaMallocHost(&halo.host_recv, bytes));
+      if (!direct)
+        CUDA_CHECK(cudaMallocHost(&halo.host_recv, bytes));
     }
   }
 }
@@ -217,6 +250,7 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
   }
   backend->domain = domain;
   MPI_Comm_rank(domain->comm, &backend->rank);
+  const bool direct = select_halo_transfer(backend->rank);
   CUDA_CHECK(cudaStreamCreateWithFlags(&backend->compute_stream, cudaStreamNonBlocking));
   CUDA_CHECK(cudaStreamCreateWithFlags(&backend->halo_stream, cudaStreamNonBlocking));
   CUDA_CHECK(cudaEventCreateWithFlags(&backend->halos_ready, cudaEventDisableTiming));
@@ -249,7 +283,7 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
   CUDA_CHECK(cudaMemsetAsync(backend->other, 0, layer_bytes, backend->compute_stream));
   CUDA_CHECK(cudaMalloc(&backend->max_error, sizeof(FLOAT)));
   CUDA_CHECK(cudaMallocHost(&backend->host_error, sizeof(FLOAT)));
-  create_halos(backend);
+  create_halos(backend, direct);
 
   backend->partial[0] = NULL;
   backend->partial[1] = NULL;
@@ -270,15 +304,11 @@ void solver_backend_destroy(SolverBackend* backend)
   {
     HaloFace& halo = backend->halo[f];
     if (halo.host_send != NULL)
-    {
       CUDA_CHECK(cudaFreeHost(halo.host_send));
-      CUDA_CHECK(cudaFree(halo.device_send));
-    }
     if (halo.host_recv != NULL)
-    {
       CUDA_CHECK(cudaFreeHost(halo.host_recv));
-      CUDA_CHECK(cudaFree(halo.device_recv));
-    }
+    CUDA_CHECK(cudaFree(halo.device_send));
+    CUDA_CHECK(cudaFree(halo.device_recv));
   }
   for (int d = 0; d < AXIS_COUNT; ++d)
     CUDA_CHECK(cudaFree(backend->grid.sin_axis[d]));
@@ -364,10 +394,10 @@ void solver_backend_begin_exchange(SolverBackend* backend)
   for (int f = 0; f < FACE_COUNT; ++f)
   {
     HaloFace& halo = backend->halo[f];
-    if (halo.host_recv != NULL)
+    if (halo.device_recv != NULL)
     {
       MPI_Irecv(
-        halo.host_recv,
+        halo.host_recv != NULL ? halo.host_recv : halo.device_recv,
         halo.count,
         SOLVER_MPI_FLOAT,
         domain->faces[f].recv_from,
@@ -387,17 +417,20 @@ void solver_backend_begin_exchange(SolverBackend* backend)
         backend->current, backend->halo[f ^ 1].send, halo.recv, halo.count);
       CUDA_CHECK(cudaGetLastError());
     }
-    if (halo.host_send != NULL)
+    if (halo.device_send != NULL)
     {
       pack_plane<<<blocks, HALO_THREADS, 0, backend->halo_stream>>>(
         backend->current, halo.device_send, halo.send, halo.count);
       CUDA_CHECK(cudaGetLastError());
-      CUDA_CHECK(cudaMemcpyAsync(
-        halo.host_send,
-        halo.device_send,
-        halo.count * sizeof(FLOAT),
-        cudaMemcpyDeviceToHost,
-        backend->halo_stream));
+      if (halo.host_send != NULL)
+      {
+        CUDA_CHECK(cudaMemcpyAsync(
+          halo.host_send,
+          halo.device_send,
+          halo.count * sizeof(FLOAT),
+          cudaMemcpyDeviceToHost,
+          backend->halo_stream));
+      }
     }
   }
 }
@@ -408,7 +441,7 @@ static void send_halo(SolverBackend* backend, int face, int dest)
   {
     const HaloFace& halo = backend->halo[face];
     MPI_Isend(
-      halo.host_send,
+      halo.host_send != NULL ? halo.host_send : halo.device_send,
       halo.count,
       SOLVER_MPI_FLOAT,
       dest,
@@ -423,7 +456,6 @@ void solver_backend_finish_exchange(SolverBackend* backend)
   const struct SolverDomain* domain = backend->domain;
   if (backend->has_remote_sends)
   {
-    // The interior kernel has already been queued when overlap is enabled.
     CUDA_CHECK(cudaStreamSynchronize(backend->halo_stream));
     for (int f = 0; f < FACE_COUNT; ++f)
       send_halo(backend, f, domain->faces[f].send_to);
@@ -435,14 +467,17 @@ void solver_backend_finish_exchange(SolverBackend* backend)
   for (int f = 0; f < FACE_COUNT; ++f)
   {
     HaloFace& halo = backend->halo[f];
-    if (halo.host_recv != NULL)
+    if (halo.device_recv != NULL)
     {
-      CUDA_CHECK(cudaMemcpyAsync(
-        halo.device_recv,
-        halo.host_recv,
-        halo.count * sizeof(FLOAT),
-        cudaMemcpyHostToDevice,
-        backend->halo_stream));
+      if (halo.host_recv != NULL)
+      {
+        CUDA_CHECK(cudaMemcpyAsync(
+          halo.device_recv,
+          halo.host_recv,
+          halo.count * sizeof(FLOAT),
+          cudaMemcpyHostToDevice,
+          backend->halo_stream));
+      }
       unpack_plane<<<ceil_div(halo.count, HALO_THREADS), HALO_THREADS, 0, backend->halo_stream>>>(
         halo.device_recv, backend->current, halo.recv, halo.count);
       CUDA_CHECK(cudaGetLastError());

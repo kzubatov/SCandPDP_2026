@@ -9,6 +9,7 @@ LDLIBS=-lm
 .RECIPEPREFIX=:
 MPICC=mpicc
 MPIEXEC=mpirun
+CUDA_MPIEXEC ?= $(MPIEXEC)
 NVCC ?= nvcc
 ARCH ?= sm_60
 HOST_COMP ?= mpicc
@@ -76,7 +77,7 @@ test_local: all
 :           > results_local_$${N}_$${P}_$${L}_$(T)_$(K).txt || exit 1; \
 :       done; \
 :       echo "== local N=$$N L=$$L MPI+CUDA processes=$(CUDA_MPI_PROCS)"; \
-:       $(MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K) \
+:       $(CUDA_MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K) \
 :         > results_local_$${N}_mpi_cuda_$(CUDA_MPI_PROCS)_$${L}_$(T)_$(K).txt || exit 1; \
 :     done; \
 :   done
@@ -167,7 +168,7 @@ test_correctness_local: $(CORRECTNESS_GENERATES)
 :         done; \
 :       done; \
 :       echo "  MPI+CUDA processes=$(CUDA_MPI_PROCS)"; \
-:       $(MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:       $(CUDA_MPIEXEC) -np $(CUDA_MPI_PROCS) ./$(NAME)_mpi_cuda_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
 :       LC_ALL=C awk -v atol="$(CUDA_ERROR_ATOL)" ' \
 :         NF != 3 || $$1 != "Max" || $$2 != "error:" || \
 :           $$3 !~ /^[0-9]+([.][0-9]*)?([eE][+-]?[0-9]+)?$$/ { invalid = 1; next } \
