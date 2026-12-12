@@ -1,6 +1,6 @@
 NAME=Solver
 TRASH=*.o *~ o.*
-GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp
+GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp $(NAME)_mpi_cuda
 CORRECTNESS_GENERATES=$(addsuffix _correctness,$(GENERATES))
 CPU_SOURCES=main.c solver.c solver_cpu.c
 CPU_HEADERS=solver.h solver_internal.h helpers.h
@@ -9,6 +9,16 @@ LDLIBS=-lm
 .RECIPEPREFIX=:
 MPICC=mpicc
 MPIEXEC=mpirun
+NVCC ?= nvcc
+ARCH ?= sm_60
+HOST_COMP ?= mpicc
+NVCCFLAGS ?= -O3
+
+MPI_CUDA_HOST_OBJECTS=main_mpi_cuda.o solver_mpi_cuda.o
+MPI_CUDA_CORRECTNESS_HOST_OBJECTS=main_mpi_cuda_correctness.o solver_mpi_cuda_correctness.o
+MPI_CUDA_CORRECTNESS_OBJECTS=$(MPI_CUDA_CORRECTNESS_HOST_OBJECTS) solver_mpi_cuda_device_correctness.o
+CUDA_CPPFLAGS=$(CPPFLAGS) $(filter -D% -U% -I%,$(CFLAGS))
+CUDA_ERROR_ATOL ?= $(if $(filter -DUSE_FLOAT -DUSE_FLOAT=%,$(CUDA_CPPFLAGS)),5e-7,1e-12)
 
 GRIDS=128 256 512
 LS=1 pi
@@ -24,7 +34,7 @@ HYBRID_THREADS=2 4 8
 
 all: $(GENERATES)
 
-$(CORRECTNESS_GENERATES): private override CPPFLAGS += -DTEST_CORRECTNESS
+$(CORRECTNESS_GENERATES) $(MPI_CUDA_CORRECTNESS_OBJECTS): private override CPPFLAGS += -DTEST_CORRECTNESS
 
 $(NAME) $(NAME)_correctness: $(CPU_SOURCES) $(CPU_HEADERS) mpiStub.c mpiStub.h
 :   $(CC) $(CPPFLAGS) $(CFLAGS) -DMPI_STUB $(filter %.c,$^) -o $@ $(LDLIBS)
@@ -38,6 +48,20 @@ $(NAME)_mpi $(NAME)_mpi_correctness: $(CPU_SOURCES) $(CPU_HEADERS)
 $(NAME)_mpi_omp $(NAME)_mpi_omp_correctness: $(CPU_SOURCES) $(CPU_HEADERS)
 :   $(MPICC) $(CPPFLAGS) $(CFLAGS) -fopenmp $(filter %.c,$^) -o $@ $(LDLIBS)
 
+$(NAME)_mpi_cuda: $(MPI_CUDA_HOST_OBJECTS) solver_mpi_cuda_device.o
+$(NAME)_mpi_cuda_correctness: $(MPI_CUDA_CORRECTNESS_OBJECTS)
+$(NAME)_mpi_cuda $(NAME)_mpi_cuda_correctness:
+:   $(NVCC) $(NVCCFLAGS) -arch=$(ARCH) -ccbin=$(HOST_COMP) $^ -o $@ $(LDLIBS)
+
+$(MPI_CUDA_HOST_OBJECTS): %_mpi_cuda.o: %.c $(CPU_HEADERS) Makefile
+:   $(HOST_COMP) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+$(MPI_CUDA_CORRECTNESS_HOST_OBJECTS): %_mpi_cuda_correctness.o: %.c $(CPU_HEADERS) Makefile
+:   $(HOST_COMP) $(CPPFLAGS) $(CFLAGS) -c $< -o $@
+
+solver_mpi_cuda_device.o solver_mpi_cuda_device_correctness.o: solver_cuda.cu $(CPU_HEADERS) Makefile
+:   $(NVCC) $(CUDA_CPPFLAGS) $(NVCCFLAGS) -arch=$(ARCH) -ccbin=$(HOST_COMP) -DOMPI_SKIP_MPICXX -DMPICH_SKIP_MPICXX -c $< -o $@
+
 test_local: all
 :   @for L in $(LS); do \
 :     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
@@ -50,6 +74,9 @@ test_local: all
 :         OMP_NUM_THREADS=$$P ./$(NAME)_omp $$N $$LV $$LV $$LV $(T) $(K) \
 :           > results_local_$${N}_$${P}_$${L}_$(T)_$(K).txt || exit 1; \
 :       done; \
+:       echo "== local N=$$N L=$$L MPI+CUDA processes=1"; \
+:       $(MPIEXEC) -np 1 ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K) \
+:         > results_local_$${N}_mpi_cuda_1_$${L}_$(T)_$(K).txt || exit 1; \
 :     done; \
 :   done
 
@@ -138,6 +165,25 @@ test_correctness_local: $(CORRECTNESS_GENERATES)
 :           diff -u "$$tmp/reference" "$$tmp/actual"; \
 :         done; \
 :       done; \
+:       echo "  MPI+CUDA processes=1"; \
+:       $(MPIEXEC) -np 1 ./$(NAME)_mpi_cuda_correctness $$N $$LV $$LV $$LV $(T) $(K) > "$$tmp/actual"; \
+:       LC_ALL=C awk -v atol="$(CUDA_ERROR_ATOL)" ' \
+:         NF != 3 || $$1 != "Max" || $$2 != "error:" || \
+:           $$3 !~ /^[0-9]+([.][0-9]*)?([eE][+-]?[0-9]+)?$$/ { invalid = 1; next } \
+:         FILENAME == ARGV[1] { expected = $$3 + 0; ++reference_lines; next } \
+:         { actual = $$3 + 0; ++actual_lines } \
+:         END { \
+:           if (invalid || reference_lines != 1 || actual_lines != 1) { \
+:             print "Invalid Max error output from CPU or MPI+CUDA"; \
+:             exit 2; \
+:           } \
+:           delta = actual - expected; \
+:           if (delta < 0) delta = -delta; \
+:           if (delta > atol + 1e-5 * expected) { \
+:             printf "MPI+CUDA error mismatch: CPU=%g GPU=%g\n", expected, actual; \
+:             exit 1; \
+:           } \
+:         }' "$$tmp/reference" "$$tmp/actual"; \
 :     done; \
 :   done; \
 :   echo "All correctness checks passed"
