@@ -91,8 +91,7 @@ int MPI_Cart_create(
   return MPI_SUCCESS;
 }
 
-int MPI_Cart_shift(
-  MPI_Comm comm, int direction, int disp, int* rank_source, int* rank_dest)
+int MPI_Cart_shift(MPI_Comm comm, int direction, int disp, int* rank_source, int* rank_dest)
 {
   G_UNUSED(comm);
   G_UNUSED(direction);
@@ -190,8 +189,7 @@ int MPI_Reduce(
   return MPI_SUCCESS;
 }
 
-int MPI_Waitall(
-  int count, MPI_Request array_of_requests[], MPI_Status* array_of_statuses)
+int MPI_Waitall(int count, MPI_Request array_of_requests[], MPI_Status* array_of_statuses)
 {
   G_UNUSED(count);
   G_UNUSED(array_of_requests);
