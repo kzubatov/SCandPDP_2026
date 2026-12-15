@@ -231,8 +231,14 @@ static void create_halos(SolverBackend* backend, bool direct)
     const size_t start =
       domain->halo_prev[row] * strides[row] + domain->halo_prev[col] * strides[col];
     const size_t width = domain->owned[col];
-    halo.send = {start + face.send_plane * strides[axis], strides[row], strides[col], width};
-    halo.recv = {start + face.recv_plane * strides[axis], strides[row], strides[col], width};
+    halo.send.offset = start + face.send_plane * strides[axis];
+    halo.send.row_stride = strides[row];
+    halo.send.col_stride = strides[col];
+    halo.send.width = width;
+    halo.recv.offset = start + face.recv_plane * strides[axis];
+    halo.recv.row_stride = strides[row];
+    halo.recv.col_stride = strides[col];
+    halo.recv.width = width;
 
     const int wrap_to = f % 2 == 0 ? domain->wrap_send_to[axis] : MPI_PROC_NULL;
     const bool remote_send = (face.send_to != MPI_PROC_NULL && face.send_to != backend->rank) ||
