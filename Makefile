@@ -105,6 +105,26 @@ test_polus: all
 :   $(call RUNS,256,pi,3.14159265358979)
 :   $(call RUNS,512,pi,3.14159265358979)
 
+# IBM Polus LSF: https://hpc.cs.msu.ru/node/250
+POLUS_GPU_GRIDS ?= 960
+POLUS_GPU_MPIEXEC ?= $(CUDA_MPIEXEC) -gpu
+
+.PHONY: test_polus_gpu test_polus_gpu_1 test_polus_gpu_2
+test_polus_gpu: test_polus_gpu_1 test_polus_gpu_2
+
+test_polus_gpu_1 test_polus_gpu_2: test_polus_gpu_%: $(NAME)_mpi_cuda
+:   @set -eu; \
+:   for L in $(LS); do \
+:     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
+:     for N in $(POLUS_GPU_GRIDS); do \
+:       out=results_polus_mpi_cuda_$${N}_$*_$${L}_$(T)_$(K)_%J; \
+:       $(BSUB) -n $* -W $(WTIME) -R "span[hosts=1]" \
+:         -gpu "num=$*:mode=exclusive_process" \
+:         -oo "$$out.txt" -eo "$$out.err" \
+:         $(POLUS_GPU_MPIEXEC) -np $* ./$(NAME)_mpi_cuda "$$N" "$$LV" "$$LV" "$$LV" $(T) $(K); \
+:     done; \
+:   done
+
 # Load mpi/mpich/4.3.0 before building MPI versions.
 SBATCH ?= sbatch
 STARLING_PARTITION ?= high
