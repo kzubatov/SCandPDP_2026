@@ -6,7 +6,6 @@
 #include <limits.h>
 #include <stdio.h>
 #include <stdint.h>
-#include <string.h>
 
 enum
 {
@@ -58,10 +57,7 @@ struct SolverBackend
 
 static void abort_job(void)
 {
-#ifndef MPI_STUB
   MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
-#endif
-  exit(EXIT_FAILURE);
 }
 
 static void check_cuda(cudaError_t status, const char* call)
@@ -106,70 +102,45 @@ static bool select_halo_transfer(int rank)
 
 static void select_device(MPI_Comm comm)
 {
-  int local_rank = 0;
-#ifndef CUDA_ALLOW_GPU_SHARING
-  int local_size = 1;
-#endif
-#ifndef MPI_STUB
+  int rank, size, node_size;
+  MPI_Comm_rank(comm, &rank);
+  MPI_Comm_size(comm, &size);
+
   MPI_Comm node_comm;
   MPI_Comm_split_type(comm, MPI_COMM_TYPE_SHARED, 0, MPI_INFO_NULL, &node_comm);
-  MPI_Comm_rank(node_comm, &local_rank);
-#ifndef CUDA_ALLOW_GPU_SHARING
-  MPI_Comm_size(node_comm, &local_size);
-#endif
-#else
-  (void)comm;
-#endif
+  MPI_Comm_size(node_comm, &node_size);
+  MPI_Comm_free(&node_comm);
+
+  if (node_size != size)
+  {
+    fprintf(
+      stderr,
+      "CUDA solver requires all MPI ranks on a single node (rank %d: %d of %d on this node)\n",
+      rank,
+      node_size,
+      size);
+    abort_job();
+  }
 
   int gpu_count;
   CUDA_CHECK(cudaGetDeviceCount(&gpu_count));
   if (gpu_count == 0)
   {
-    fprintf(stderr, "MPI local rank %d cannot see any CUDA devices\n", local_rank);
+    fprintf(stderr, "MPI rank %d cannot see any CUDA devices\n", rank);
     abort_job();
   }
 
 #ifdef CUDA_ALLOW_GPU_SHARING
-  const int device = local_rank % gpu_count;
+  const int device = rank % gpu_count;
 #else
-  // A launcher can mask each rank to one device. Check their identity below.
-  if (gpu_count != 1 && gpu_count != local_size)
+  if (gpu_count != size)
   {
-    fprintf(
-      stderr,
-      "MPI local rank %d sees %d GPUs for %d local ranks\n",
-      local_rank,
-      gpu_count,
-      local_size);
+    fprintf(stderr, "MPI rank %d sees %d GPUs for %d MPI ranks\n", rank, gpu_count, size);
     abort_job();
   }
-  const int device = gpu_count == 1 ? 0 : local_rank;
-#ifndef MPI_STUB
-  char bus_id[32] = {0};
-  CUDA_CHECK(cudaDeviceGetPCIBusId(bus_id, sizeof(bus_id), device));
-  char* bus_ids = (char*)malloc((size_t)local_size * sizeof(bus_id));
-  if (bus_ids == NULL)
-  {
-    fprintf(stderr, "Memory allocation failed for CUDA device IDs\n");
-    abort_job();
-  }
-  MPI_Allgather(bus_id, sizeof(bus_id), MPI_CHAR, bus_ids, sizeof(bus_id), MPI_CHAR, node_comm);
-  for (int r = 0; r < local_size; ++r)
-  {
-    if (r != local_rank && strcmp(bus_id, bus_ids + (size_t)r * sizeof(bus_id)) == 0)
-    {
-      fprintf(
-        stderr, "MPI local ranks %d and %d selected the same GPU (%s)\n", local_rank, r, bus_id);
-      abort_job();
-    }
-  }
-  free(bus_ids);
-#endif
+  const int device = rank;
 #endif
 
-#ifndef MPI_STUB
-  MPI_Comm_free(&node_comm);
-#endif
   CUDA_CHECK(cudaSetDevice(device));
 }
 
