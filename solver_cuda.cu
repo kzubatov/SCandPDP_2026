@@ -54,6 +54,15 @@ struct SolverBackend
   MPI_Request requests[MAX_HALO_REQUESTS];
   int rank, request_count;
   bool has_remote_sends;
+#ifdef SOLVER_PROFILE
+  // At most five halo operations per face, two updates, a wait and reductions.
+  struct Interval
+  {
+    cudaEvent_t start, end;
+    ProfileField field;
+  } intervals[5 * FACE_COUNT + 8];
+  int used;
+#endif
 };
 
 static void abort_job(void)
@@ -71,6 +80,43 @@ static void _HandleError(cudaError_t err, int line)
 }
 
 #define CUDA_CHECK(err) (_HandleError((err), __LINE__))
+
+#ifdef SOLVER_PROFILE
+static void gpu_begin(SolverBackend* backend, cudaStream_t stream, ProfileField field)
+{
+  if (backend->used >= (int)(sizeof(backend->intervals) / sizeof(backend->intervals[0])))
+  {
+    fprintf(stderr, "CUDA profile interval capacity exceeded\n");
+    abort_job();
+  }
+  SolverBackend::Interval& interval = backend->intervals[backend->used];
+  interval.field = field;
+  CUDA_CHECK(cudaEventRecord(interval.start, stream));
+}
+
+static void gpu_end(SolverBackend* backend, cudaStream_t stream)
+{
+  CUDA_CHECK(cudaEventRecord(backend->intervals[backend->used++].end, stream));
+}
+
+// The compute stream has already waited for the halo stream at the end of a step.
+static void collect_intervals(SolverBackend* backend)
+{
+  for (int i = 0; i < backend->used; ++i)
+  {
+    const SolverBackend::Interval& interval = backend->intervals[i];
+    float ms;
+    CUDA_CHECK(cudaEventElapsedTime(&ms, interval.start, interval.end));
+    profile_seconds[interval.field] += ms * 1e-3;
+  }
+  backend->used = 0;
+}
+#define GPU_BEGIN(stream, field) gpu_begin(backend, backend->stream, field)
+#define GPU_END(stream) gpu_end(backend, backend->stream)
+#else
+#define GPU_BEGIN(stream, field) ((void)0)
+#define GPU_END(stream) ((void)0)
+#endif
 
 static bool mpi_supports_cuda(void)
 {
@@ -234,6 +280,13 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
   CUDA_CHECK(cudaStreamCreateWithFlags(&backend->compute_stream, cudaStreamNonBlocking));
   CUDA_CHECK(cudaStreamCreateWithFlags(&backend->halo_stream, cudaStreamNonBlocking));
   CUDA_CHECK(cudaEventCreateWithFlags(&backend->halos_ready, cudaEventDisableTiming));
+#ifdef SOLVER_PROFILE
+  for (auto& interval : backend->intervals)
+  {
+    CUDA_CHECK(cudaEventCreate(&interval.start));
+    CUDA_CHECK(cudaEventCreate(&interval.end));
+  }
+#endif
   size_t layer_bytes = sizeof(FLOAT);
   for (int d = 0; d < AXIS_COUNT; ++d)
   {
@@ -249,18 +302,22 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
 
     const size_t sample_bytes = domain->owned[d] * sizeof(FLOAT);
     CUDA_CHECK(cudaMalloc(&backend->grid.sin_axis[d], sample_bytes));
+    GPU_BEGIN(compute_stream, STAT_h2d_init);
     CUDA_CHECK(cudaMemcpyAsync(
       backend->grid.sin_axis[d],
       domain->sin_axis[d],
       sample_bytes,
       cudaMemcpyHostToDevice,
       backend->compute_stream));
+    GPU_END(compute_stream);
   }
 
   CUDA_CHECK(cudaMalloc(&backend->current, layer_bytes));
   CUDA_CHECK(cudaMalloc(&backend->other, layer_bytes));
+  GPU_BEGIN(compute_stream, STAT_gpu_memset);
   CUDA_CHECK(cudaMemsetAsync(backend->current, 0, layer_bytes, backend->compute_stream));
   CUDA_CHECK(cudaMemsetAsync(backend->other, 0, layer_bytes, backend->compute_stream));
+  GPU_END(compute_stream);
   CUDA_CHECK(cudaMallocHost(&backend->host_error, sizeof(FLOAT)));
   create_halos(backend, direct);
 
@@ -274,6 +331,10 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
       CUDA_CHECK(cudaMalloc(
         &backend->partial[1], ceil_div(partial_count, REDUCE_NUM_PER_THREAD) * sizeof(FLOAT)));
   }
+#ifdef SOLVER_PROFILE
+  CUDA_CHECK(cudaStreamSynchronize(backend->compute_stream));
+  collect_intervals(backend);
+#endif
   return backend;
 }
 
@@ -296,6 +357,13 @@ void solver_backend_destroy(SolverBackend* backend)
   CUDA_CHECK(cudaFreeHost(backend->host_error));
   CUDA_CHECK(cudaFree(backend->other));
   CUDA_CHECK(cudaFree(backend->current));
+#ifdef SOLVER_PROFILE
+  for (auto& interval : backend->intervals)
+  {
+    CUDA_CHECK(cudaEventDestroy(interval.start));
+    CUDA_CHECK(cudaEventDestroy(interval.end));
+  }
+#endif
   CUDA_CHECK(cudaEventDestroy(backend->halos_ready));
   CUDA_CHECK(cudaStreamDestroy(backend->halo_stream));
   CUDA_CHECK(cudaStreamDestroy(backend->compute_stream));
@@ -329,11 +397,16 @@ void solver_backend_zero_step(SolverBackend* backend)
   if (!empty_box(box))
   {
     const FLOAT cos_at = COS(domain->at * FLOAT_V(0) + FLOAT_V(M_PI));
+    GPU_BEGIN(compute_stream, STAT_zero_step);
     initialize<<<grid_for_box(box), dim3(WARP_SIZE, WARPS_PER_BLOCK), 0, backend->compute_stream>>>(
       backend->current, backend->grid, box, cos_at);
     CUDA_CHECK(cudaGetLastError());
+    GPU_END(compute_stream);
   }
   CUDA_CHECK(cudaStreamSynchronize(backend->compute_stream));
+#ifdef SOLVER_PROFILE
+  collect_intervals(backend);
+#endif
 }
 
 static __device__ size_t plane_index(const DevicePlane& plane, size_t i)
@@ -372,6 +445,7 @@ void solver_backend_begin_exchange(SolverBackend* backend)
     HaloFace& halo = backend->halo[f];
     if (halo.device_recv != NULL)
     {
+      MPI_TIMER_BEGIN(recv);
       MPI_Irecv(
         halo.host_recv != NULL ? halo.host_recv : halo.device_recv,
         halo.count,
@@ -380,6 +454,7 @@ void solver_backend_begin_exchange(SolverBackend* backend)
         f ^ 1,
         domain->comm,
         &backend->requests[backend->request_count++]);
+      MPI_TIMER_END(recv, mpi_post);
     }
   }
 
@@ -389,23 +464,29 @@ void solver_backend_begin_exchange(SolverBackend* backend)
     const size_t blocks = ceil_div(halo.count, HALO_THREADS);
     if (domain->faces[f].recv_from == backend->rank)
     {
+      GPU_BEGIN(halo_stream, STAT_copy_plane);
       copy_plane<<<blocks, HALO_THREADS, 0, backend->halo_stream>>>(
         backend->current, backend->halo[f ^ 1].send, halo.recv, halo.count);
       CUDA_CHECK(cudaGetLastError());
+      GPU_END(halo_stream);
     }
     if (halo.device_send != NULL)
     {
+      GPU_BEGIN(halo_stream, STAT_pack);
       pack_plane<<<blocks, HALO_THREADS, 0, backend->halo_stream>>>(
         backend->current, halo.device_send, halo.send, halo.count);
       CUDA_CHECK(cudaGetLastError());
+      GPU_END(halo_stream);
       if (halo.host_send != NULL)
       {
+        GPU_BEGIN(halo_stream, STAT_d2h_halo);
         CUDA_CHECK(cudaMemcpyAsync(
           halo.host_send,
           halo.device_send,
           halo.count * sizeof(FLOAT),
           cudaMemcpyDeviceToHost,
           backend->halo_stream));
+        GPU_END(halo_stream);
       }
     }
   }
@@ -416,6 +497,7 @@ static void send_halo(SolverBackend* backend, int face, int dest)
   if (dest != MPI_PROC_NULL && dest != backend->rank)
   {
     const HaloFace& halo = backend->halo[face];
+    MPI_TIMER_BEGIN(send);
     MPI_Isend(
       halo.host_send != NULL ? halo.host_send : halo.device_send,
       halo.count,
@@ -424,6 +506,7 @@ static void send_halo(SolverBackend* backend, int face, int dest)
       face,
       backend->domain->comm,
       &backend->requests[backend->request_count++]);
+    MPI_TIMER_END(send, mpi_post);
   }
 }
 
@@ -432,13 +515,17 @@ void solver_backend_finish_exchange(SolverBackend* backend)
   const struct SolverDomain* domain = backend->domain;
   if (backend->has_remote_sends)
   {
+    TIMER_BEGIN(halo_sync);
     CUDA_CHECK(cudaStreamSynchronize(backend->halo_stream));
+    TIMER_END(halo_sync, STAT_host_halo_sync);
     for (int f = 0; f < FACE_COUNT; ++f)
       send_halo(backend, f, domain->faces[f].send_to);
     for (int d = 0; d < AXIS_COUNT; ++d)
       send_halo(backend, 2 * d, domain->wrap_send_to[d]);
   }
+  MPI_TIMER_BEGIN(wait);
   MPI_Waitall(backend->request_count, backend->requests, MPI_STATUSES_IGNORE);
+  MPI_TIMER_END(wait, mpi_wait);
 
   for (int f = 0; f < FACE_COUNT; ++f)
   {
@@ -447,20 +534,26 @@ void solver_backend_finish_exchange(SolverBackend* backend)
     {
       if (halo.host_recv != NULL)
       {
+        GPU_BEGIN(halo_stream, STAT_h2d_halo);
         CUDA_CHECK(cudaMemcpyAsync(
           halo.device_recv,
           halo.host_recv,
           halo.count * sizeof(FLOAT),
           cudaMemcpyHostToDevice,
           backend->halo_stream));
+        GPU_END(halo_stream);
       }
+      GPU_BEGIN(halo_stream, STAT_unpack);
       unpack_plane<<<ceil_div(halo.count, HALO_THREADS), HALO_THREADS, 0, backend->halo_stream>>>(
         halo.device_recv, backend->current, halo.recv, halo.count);
       CUDA_CHECK(cudaGetLastError());
+      GPU_END(halo_stream);
     }
   }
   CUDA_CHECK(cudaEventRecord(backend->halos_ready, backend->halo_stream));
+  GPU_BEGIN(compute_stream, STAT_halo_wait);
   CUDA_CHECK(cudaStreamWaitEvent(backend->compute_stream, backend->halos_ready, 0));
+  GPU_END(compute_stream);
 }
 
 struct StepCoefficients
@@ -560,6 +653,7 @@ void solver_backend_compute(
     coeff.z = FLOAT_V(1) / coeff.z;
   }
 
+  GPU_BEGIN(compute_stream, first_step ? STAT_first_update : STAT_next_update);
   for (int b = 0; b < count; ++b)
   {
     const struct SolverBox& box = boxes[b];
@@ -576,6 +670,7 @@ void solver_backend_compute(
         backend->current, backend->other, backend->grid, box, coeff);
     CUDA_CHECK(cudaGetLastError());
   }
+  GPU_END(compute_stream);
 }
 
 FLOAT solver_backend_finish_step(SolverBackend* backend)
@@ -588,6 +683,7 @@ FLOAT solver_backend_finish_step(SolverBackend* backend)
   {
     const FLOAT cos_at = COS(domain->at * (domain->tau * FLOAT_V(backend->step)) + FLOAT_V(M_PI));
     size_t count = ceil_div(cells, REDUCE_NUM_PER_THREAD);
+    GPU_BEGIN(compute_stream, STAT_reduce_error);
     reduce_grid_error<<<
       ceil_div(count, REDUCE_THREADS),
       REDUCE_THREADS,
@@ -595,30 +691,41 @@ FLOAT solver_backend_finish_step(SolverBackend* backend)
       backend->compute_stream>>>(
       backend->other, backend->grid, box, cells, cos_at, backend->partial[0]);
     CUDA_CHECK(cudaGetLastError());
+    GPU_END(compute_stream);
 
     int input = 0;
-    while (count > 1)
+    if (count > 1)
     {
-      const size_t groups = ceil_div(count, REDUCE_NUM_PER_THREAD);
-      reduce_partials<<<
-        ceil_div(groups, REDUCE_THREADS),
-        REDUCE_THREADS,
-        0,
-        backend->compute_stream>>>(
-        backend->partial[input], count, groups, backend->partial[1 - input]);
-      CUDA_CHECK(cudaGetLastError());
-      input = 1 - input;
-      count = groups;
+      GPU_BEGIN(compute_stream, STAT_reduce_partials);
+      do
+      {
+        const size_t groups = ceil_div(count, REDUCE_NUM_PER_THREAD);
+        reduce_partials<<<
+          ceil_div(groups, REDUCE_THREADS),
+          REDUCE_THREADS,
+          0,
+          backend->compute_stream>>>(
+          backend->partial[input], count, groups, backend->partial[1 - input]);
+        CUDA_CHECK(cudaGetLastError());
+        input = 1 - input;
+        count = groups;
+      } while (count > 1);
+      GPU_END(compute_stream);
     }
 
+    GPU_BEGIN(compute_stream, STAT_d2h_error);
     CUDA_CHECK(cudaMemcpyAsync(
       backend->host_error,
       backend->partial[input],
       sizeof(FLOAT),
       cudaMemcpyDeviceToHost,
       backend->compute_stream));
+    GPU_END(compute_stream);
   }
   CUDA_CHECK(cudaStreamSynchronize(backend->compute_stream));
+#ifdef SOLVER_PROFILE
+  collect_intervals(backend);
+#endif
   FLOAT* previous = backend->current;
   backend->current = backend->other;
   backend->other = previous;

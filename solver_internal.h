@@ -2,6 +2,7 @@
 #define SOLVER_INTERNAL_H
 
 #include "solver.h"
+#include "profile.h"
 
 #ifndef MPI_OVERLAP
 #define MPI_OVERLAP 1

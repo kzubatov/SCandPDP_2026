@@ -1,5 +1,6 @@
 #include "helpers.h"
 #include "solver.h"
+#include "profile.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -7,6 +8,29 @@
 
 #ifdef _OPENMP
 #include <omp.h>
+#endif
+
+#ifdef SOLVER_PROFILE
+#include <time.h>
+
+double profile_seconds[STAT_COUNT];
+
+static double wall_time(void)
+{
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec + 1e-9 * ts.tv_nsec;
+}
+
+static void print_profile(const double* maxima, double finalize, double total)
+{
+#define STAT_NAME(name) #name,
+  static const char* names[] = {PROFILE_FIELDS(STAT_NAME)};
+#undef STAT_NAME
+  for (int i = 0; i < STAT_COUNT; ++i)
+    printf("profile %s %.12g\n", names[i], maxima[i]);
+  printf("profile finalize_root %.12g\nprofile total_root %.12g\n", finalize, total);
+}
 #endif
 
 static void process_cla(int argc, char* argv[], struct SolverParams* params)
@@ -86,6 +110,9 @@ static void print_proc_info(int mpi_size, int mpi_rank)
 
 int main(int argc, char* argv[])
 {
+#ifdef SOLVER_PROFILE
+  const double start = wall_time();
+#endif
   {
     const int code = MPI_Init(&argc, &argv);
     G_ASSERTF(code == MPI_SUCCESS, "MPI_Init failed with %d!", code);
@@ -125,6 +152,10 @@ int main(int argc, char* argv[])
   struct SolverParams params;
   process_cla(argc, argv, &params);
   Solver* solver = solver_create(cube_comm, &params);
+#ifdef SOLVER_PROFILE
+  profile_seconds[STAT_init] = wall_time() - start;
+  MPI_Barrier(cube_comm);
+#endif
 
 #ifndef TEST_CORRECTNESS
   const double before = get_time();
@@ -140,6 +171,9 @@ int main(int argc, char* argv[])
 
 #ifndef TEST_CORRECTNESS
   const double myTimeTotal = get_time() - before;
+#ifdef SOLVER_PROFILE
+  profile_seconds[STAT_solve] = myTimeTotal;
+#endif
   double timeTotal = myTimeTotal;
   MPI_Reduce(&myTimeTotal, &timeTotal, 1, MPI_DOUBLE, MPI_MAX, 0, cube_comm);
   if (myrank == 0)
@@ -150,13 +184,27 @@ int main(int argc, char* argv[])
     printf("Max error: %g\n", maxError);
   MPI_Barrier(cube_comm);
 
+#ifdef SOLVER_PROFILE
+  const double cleanup = wall_time();
+#endif
   solver_destroy(solver);
   MPI_Comm_free(&cube_comm);
+#ifdef SOLVER_PROFILE
+  profile_seconds[STAT_cleanup] = wall_time() - cleanup;
+  double maxima[STAT_COUNT];
+  MPI_Reduce(profile_seconds, maxima, STAT_COUNT, MPI_DOUBLE, MPI_MAX, 0, MPI_COMM_WORLD);
+  const double finalizing = wall_time();
+#endif
 
   {
     int code = MPI_Finalize();
     G_ASSERTF(code == MPI_SUCCESS, "MPI_Finalize failed with code %d!", code);
   }
 
+#ifdef SOLVER_PROFILE
+  const double end = wall_time();
+  if (myrank == 0)
+    print_profile(maxima, end - finalizing, end - start);
+#endif
   return 0;
 }

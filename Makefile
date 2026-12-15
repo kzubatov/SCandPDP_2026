@@ -3,7 +3,7 @@ TRASH=*.o *~ o.*
 GENERATES=$(NAME) $(NAME)_omp $(NAME)_mpi $(NAME)_mpi_omp $(NAME)_mpi_cuda
 CORRECTNESS_GENERATES=$(addsuffix _correctness,$(GENERATES))
 CPU_SOURCES=main.c solver.c solver_cpu.c
-CPU_HEADERS=solver.h solver_internal.h helpers.h
+CPU_HEADERS=profile.h solver.h solver_internal.h helpers.h
 CFLAGS=-Wall -Wextra -O3 -std=gnu11
 LDLIBS=-lm
 .RECIPEPREFIX=:

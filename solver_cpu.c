@@ -105,6 +105,7 @@ void solver_backend_destroy(SolverBackend* backend)
 void solver_backend_begin_exchange(SolverBackend* backend)
 {
   const struct SolverDomain* domain = backend->domain;
+  MPI_TIMER_BEGIN(post);
   int count = 0;
   for (int f = 0; f < FACE_COUNT; ++f)
   {
@@ -152,11 +153,14 @@ void solver_backend_begin_exchange(SolverBackend* backend)
     }
   }
   backend->request_count = count;
+  MPI_TIMER_END(post, mpi_post);
 }
 
 void solver_backend_finish_exchange(SolverBackend* backend)
 {
+  MPI_TIMER_BEGIN(wait);
   MPI_Waitall(backend->request_count, backend->requests, MPI_STATUSES_IGNORE);
+  MPI_TIMER_END(wait, mpi_wait);
 }
 
 static inline size_t index_at(const struct SolverDomain* domain, INT i, INT j, INT k)
@@ -177,11 +181,13 @@ void solver_backend_zero_step(SolverBackend* backend)
   const struct SolverDomain* domain = backend->domain;
   const struct SolverBox box = domain->update;
   const FLOAT cos_at = COS(domain->at * FLOAT_V(0) + FLOAT_V(M_PI));
+  TIMER_BEGIN(zero);
   PRAGMA_OMP(omp parallel for collapse(2))
   for (INT i = box.begin[0]; i < box.end[0]; ++i)
     for (INT j = box.begin[1]; j < box.end[1]; ++j)
       for (INT k = box.begin[2]; k < box.end[2]; ++k)
         backend->current[index_at(domain, i, j, k)] = analytical_value(domain, i, j, k, cos_at);
+  TIMER_END(zero, STAT_zero_step);
 }
 
 struct StencilTerms
@@ -215,6 +221,7 @@ void solver_backend_compute(
   const FLOAT cos_at = COS(domain->at * (tau * FLOAT_V(step)) + FLOAT_V(M_PI));
   FLOAT max_error = FLOAT_V(0.0);
 
+  TIMER_BEGIN(update);
   if (step == 1)
   {
     const FLOAT half_tau2 = FLOAT_V(0.5) * tau * tau;
@@ -265,6 +272,7 @@ void solver_backend_compute(
           }
     }
   }
+  TIMER_END(update, step == 1 ? STAT_first_update : STAT_next_update);
   backend->max_error = MAX(backend->max_error, max_error);
 }
 

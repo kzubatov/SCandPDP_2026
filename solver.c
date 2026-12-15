@@ -212,7 +212,9 @@ static FLOAT advance(Solver* solver, INT step)
 
   const FLOAT local_error = solver_backend_finish_step(backend);
   FLOAT error = local_error;
+  MPI_TIMER_BEGIN(reduce);
   MPI_Reduce(&local_error, &error, 1, SOLVER_MPI_FLOAT, MPI_MAX, 0, solver->domain.comm);
+  MPI_TIMER_END(reduce, mpi_reduce);
   return error;
 }
 
