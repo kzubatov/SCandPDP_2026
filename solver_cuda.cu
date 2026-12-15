@@ -60,16 +60,16 @@ static void abort_job(void)
   MPI_Abort(MPI_COMM_WORLD, EXIT_FAILURE);
 }
 
-static void check_cuda(cudaError_t status, const char* call)
+static void _HandleError(cudaError_t err, int line)
 {
-  if (status != cudaSuccess)
+  if (err != cudaSuccess)
   {
-    fprintf(stderr, "%s failed: %s\n", call, cudaGetErrorString(status));
+    fprintf(stderr, "Error %s, line %d\n", cudaGetErrorString(err), line);
     abort_job();
   }
 }
 
-#define CUDA_CHECK(call) check_cuda((call), #call)
+#define CUDA_CHECK(err) (_HandleError((err), __LINE__))
 
 static bool mpi_supports_cuda(void)
 {
