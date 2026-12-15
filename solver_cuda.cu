@@ -11,7 +11,8 @@ enum
 {
   WARP_SIZE = 32,
   WARPS_PER_BLOCK = 4,
-  REDUCE_TILE = 512,
+  REDUCE_NUM_PER_THREAD = 32,
+  REDUCE_THREADS = 128,
   HALO_THREADS = 128,
   MAX_HALO_REQUESTS = 2 * FACE_COUNT + AXIS_COUNT
 };
@@ -45,8 +46,8 @@ struct SolverBackend
   FLOAT* current;
   FLOAT* other;
   FLOAT* partial[2];
-  FLOAT* max_error;
   FLOAT* host_error;
+  INT step;
   cudaStream_t compute_stream, halo_stream;
   cudaEvent_t halos_ready;
   HaloFace halo[FACE_COUNT];
@@ -146,7 +147,7 @@ static void select_device(MPI_Comm comm)
 
 static size_t ceil_div(size_t n, size_t d)
 {
-  return n / d + (n % d != 0);
+  return (n + d - 1) / d;
 }
 
 static dim3 grid_for_box(const struct SolverBox& box)
@@ -160,6 +161,14 @@ static dim3 grid_for_box(const struct SolverBox& box)
 static bool empty_box(const struct SolverBox& box)
 {
   return box.begin[0] >= box.end[0] || box.begin[1] >= box.end[1] || box.begin[2] >= box.end[2];
+}
+
+static size_t box_cell_count(const SolverBox& box)
+{
+  if (empty_box(box))
+    return 0;
+  return (size_t)(box.end[0] - box.begin[0]) * (box.end[1] - box.begin[1]) *
+    (box.end[2] - box.begin[2]);
 }
 
 static void create_halos(SolverBackend* backend, bool direct)
@@ -252,19 +261,18 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
   CUDA_CHECK(cudaMalloc(&backend->other, layer_bytes));
   CUDA_CHECK(cudaMemsetAsync(backend->current, 0, layer_bytes, backend->compute_stream));
   CUDA_CHECK(cudaMemsetAsync(backend->other, 0, layer_bytes, backend->compute_stream));
-  CUDA_CHECK(cudaMalloc(&backend->max_error, sizeof(FLOAT)));
   CUDA_CHECK(cudaMallocHost(&backend->host_error, sizeof(FLOAT)));
   create_halos(backend, direct);
 
   backend->partial[0] = NULL;
   backend->partial[1] = NULL;
-  const struct SolverBox& box = domain->update;
-  if (!empty_box(box))
+  const size_t partial_count = ceil_div(box_cell_count(domain->update), REDUCE_NUM_PER_THREAD);
+  if (partial_count != 0)
   {
-    const size_t warps = ceil_div(box.end[2] - box.begin[2], WARP_SIZE) *
-      (box.end[1] - box.begin[1]) * (box.end[0] - box.begin[0]);
-    CUDA_CHECK(cudaMalloc(&backend->partial[0], warps * sizeof(FLOAT)));
-    CUDA_CHECK(cudaMalloc(&backend->partial[1], ceil_div(warps, REDUCE_TILE) * sizeof(FLOAT)));
+    CUDA_CHECK(cudaMalloc(&backend->partial[0], partial_count * sizeof(FLOAT)));
+    if (partial_count > 1)
+      CUDA_CHECK(cudaMalloc(
+        &backend->partial[1], ceil_div(partial_count, REDUCE_NUM_PER_THREAD) * sizeof(FLOAT)));
   }
   return backend;
 }
@@ -285,7 +293,6 @@ void solver_backend_destroy(SolverBackend* backend)
     CUDA_CHECK(cudaFree(backend->grid.sin_axis[d]));
   CUDA_CHECK(cudaFree(backend->partial[1]));
   CUDA_CHECK(cudaFree(backend->partial[0]));
-  CUDA_CHECK(cudaFree(backend->max_error));
   CUDA_CHECK(cudaFreeHost(backend->host_error));
   CUDA_CHECK(cudaFree(backend->other));
   CUDA_CHECK(cudaFree(backend->current));
@@ -326,7 +333,6 @@ void solver_backend_zero_step(SolverBackend* backend)
       backend->current, backend->grid, box, cos_at);
     CUDA_CHECK(cudaGetLastError());
   }
-  // The first exchange can read the initial layer as soon as this returns.
   CUDA_CHECK(cudaStreamSynchronize(backend->compute_stream));
 }
 
@@ -358,7 +364,6 @@ static __global__ void copy_plane(FLOAT* grid, DevicePlane from, DevicePlane to,
 
 void solver_backend_begin_exchange(SolverBackend* backend)
 {
-  CUDA_CHECK(cudaMemsetAsync(backend->max_error, 0, sizeof(FLOAT), backend->compute_stream));
   const struct SolverDomain* domain = backend->domain;
   backend->request_count = 0;
 
@@ -458,112 +463,82 @@ void solver_backend_finish_exchange(SolverBackend* backend)
   CUDA_CHECK(cudaStreamWaitEvent(backend->compute_stream, backend->halos_ready, 0));
 }
 
-static __device__ FLOAT warp_max(FLOAT value)
-{
-  for (int offset = WARP_SIZE / 2; offset > 0; offset /= 2)
-  {
-    const FLOAT neighbor = __shfl_down_sync(0xffffffffu, value, offset);
-    value = MAX(value, neighbor);
-  }
-  return value;
-}
-
 struct StepCoefficients
 {
   FLOAT x, y, z;
-  FLOAT time_factor, cos_at;
+  FLOAT time_factor;
 };
 
 template <bool FirstStep>
 static __global__ void update_grid(
-  const FLOAT* current,
-  FLOAT* other,
-  DeviceGrid grid,
-  SolverBox box,
-  StepCoefficients coeff,
-  FLOAT* partial)
+  const FLOAT* current, FLOAT* other, DeviceGrid grid, SolverBox box, StepCoefficients coeff)
 {
   const INT i = box.begin[0] + blockIdx.z;
   const INT j = box.begin[1] + (INT)blockIdx.y * WARPS_PER_BLOCK + threadIdx.y;
   const INT k = box.begin[2] + (INT)blockIdx.x * WARP_SIZE + threadIdx.x;
-  if (j >= box.end[1])
+  if (j >= box.end[1] || k >= box.end[2])
     return;
 
-  FLOAT error = FLOAT_V(0);
-  if (k < box.end[2])
-  {
-    // Only the single-process MPI stub lacks explicit halos on periodic axes.
-    const INT x_prev = PERIODIC_X && i == 0 ? grid.size[0] - 2 : i - 1;
-    const INT x_next = PERIODIC_X && i == grid.size[0] - 1 ? 1 : i + 1;
-    const INT z_prev = PERIODIC_Z && k == 0 ? grid.size[2] - 2 : k - 1;
-    const INT z_next = PERIODIC_Z && k == grid.size[2] - 1 ? 1 : k + 1;
+  const INT x_prev = PERIODIC_X && i == 0 ? grid.size[0] - 2 : i - 1;
+  const INT x_next = PERIODIC_X && i == grid.size[0] - 1 ? 1 : i + 1;
+  const INT z_prev = PERIODIC_Z && k == 0 ? grid.size[2] - 2 : k - 1;
+  const INT z_next = PERIODIC_Z && k == grid.size[2] - 1 ? 1 : k + 1;
 
-    const size_t index = index_at(grid, i, j, k);
-    const FLOAT center = current[index];
-    const FLOAT twice = FLOAT_V(2) * center;
-    const FLOAT dx =
-      current[index_at(grid, x_prev, j, k)] - twice + current[index_at(grid, x_next, j, k)];
-    const FLOAT dy =
-      current[index_at(grid, i, j - 1, k)] - twice + current[index_at(grid, i, j + 1, k)];
-    const FLOAT dz =
-      current[index_at(grid, i, j, z_prev)] - twice + current[index_at(grid, i, j, z_next)];
-    const FLOAT laplacian = FirstStep ? dx / coeff.x + dy / coeff.y + dz / coeff.z
-                                      : dx * coeff.x + dy * coeff.y + dz * coeff.z;
-    const FLOAT value = FirstStep ? center + coeff.time_factor * laplacian
-                                  : coeff.time_factor * laplacian + twice - other[index];
-    other[index] = value;
-    error = ABS(value - analytical_value(grid, i, j, k, coeff.cos_at));
-  }
-
-  const FLOAT maximum = warp_max(error);
-  if (threadIdx.x == 0)
-  {
-    const size_t row = (size_t)blockIdx.z * (box.end[1] - box.begin[1]) + (j - box.begin[1]);
-    partial[row * gridDim.x + blockIdx.x] = maximum;
-  }
+  const size_t index = index_at(grid, i, j, k);
+  const FLOAT center = current[index];
+  const FLOAT twice = FLOAT_V(2) * center;
+  const FLOAT dx =
+    current[index_at(grid, x_prev, j, k)] - twice + current[index_at(grid, x_next, j, k)];
+  const FLOAT dy =
+    current[index_at(grid, i, j - 1, k)] - twice + current[index_at(grid, i, j + 1, k)];
+  const FLOAT dz =
+    current[index_at(grid, i, j, z_prev)] - twice + current[index_at(grid, i, j, z_next)];
+  const FLOAT laplacian = FirstStep ? dx / coeff.x + dy / coeff.y + dz / coeff.z
+                                    : dx * coeff.x + dy * coeff.y + dz * coeff.z;
+  const FLOAT value = FirstStep ? center + coeff.time_factor * laplacian
+                                : coeff.time_factor * laplacian + twice - other[index];
+  other[index] = value;
 }
 
-static __global__ void reduce_partials(
-  const FLOAT* input, size_t count, FLOAT* output, FLOAT* step_max)
+static __global__ void reduce_grid_error(
+  const FLOAT* values, DeviceGrid grid, SolverBox box, size_t count, FLOAT cos_at, FLOAT* output)
 {
-  const size_t group = (size_t)blockIdx.x * blockDim.y + threadIdx.y;
-  const size_t begin = group * REDUCE_TILE;
+  const size_t group = (size_t)blockIdx.x * blockDim.x + threadIdx.x;
+  const size_t begin = group * REDUCE_NUM_PER_THREAD;
   if (begin >= count)
     return;
 
-  const size_t end = begin + (count - begin < REDUCE_TILE ? count - begin : REDUCE_TILE);
-  FLOAT value = FLOAT_V(0);
-  for (size_t i = begin + threadIdx.x; i < end; i += WARP_SIZE)
-    value = MAX(value, input[i]);
-
-  const FLOAT maximum = warp_max(value);
-  if (threadIdx.x == 0)
+  const size_t rows = box.end[1] - box.begin[1];
+  const size_t cols = box.end[2] - box.begin[2];
+  FLOAT maximum = FLOAT_V(0);
+  for (size_t cell = begin; cell < count && cell - begin < REDUCE_NUM_PER_THREAD; ++cell)
   {
-    if (output != NULL)
-      output[group] = maximum;
-    else
-      *step_max = MAX(*step_max, maximum);
+    const size_t row = cell / cols;
+    const INT i = box.begin[0] + (INT)(row / rows);
+    const INT j = box.begin[1] + (INT)(row % rows);
+    const INT k = box.begin[2] + (INT)(cell % cols);
+    const FLOAT exact = analytical_value(grid, i, j, k, cos_at);
+    const FLOAT error = ABS(values[index_at(grid, i, j, k)] - exact);
+    maximum = MAX(maximum, error);
   }
+  output[group] = maximum;
 }
 
-static void reduce_box_error(SolverBackend* backend, size_t count)
+static __global__ void reduce_partials(
+  const FLOAT* input, size_t count, size_t groups, FLOAT* output)
 {
-  int input = 0;
-  while (count > REDUCE_TILE)
-  {
-    const size_t groups = ceil_div(count, REDUCE_TILE);
-    reduce_partials<<<
-      ceil_div(groups, WARPS_PER_BLOCK),
-      dim3(WARP_SIZE, WARPS_PER_BLOCK),
-      0,
-      backend->compute_stream>>>(backend->partial[input], count, backend->partial[1 - input], NULL);
-    CUDA_CHECK(cudaGetLastError());
-    input = 1 - input;
-    count = groups;
-  }
-  reduce_partials<<<1, WARP_SIZE, 0, backend->compute_stream>>>(
-    backend->partial[input], count, NULL, backend->max_error);
-  CUDA_CHECK(cudaGetLastError());
+  const size_t first_group = (size_t)blockIdx.x * blockDim.x;
+  const size_t group = first_group + threadIdx.x;
+  if (group >= groups)
+    return;
+
+  const size_t remaining_groups = groups - first_group;
+  const size_t stride = remaining_groups < blockDim.x ? remaining_groups : blockDim.x;
+  const size_t begin = first_group * REDUCE_NUM_PER_THREAD + threadIdx.x;
+  FLOAT maximum = FLOAT_V(0);
+  for (size_t n = 0, i = begin; n < REDUCE_NUM_PER_THREAD && i < count; ++n, i += stride)
+    maximum = MAX(maximum, input[i]);
+  output[group] = maximum;
 }
 
 void solver_backend_compute(
@@ -572,12 +547,12 @@ void solver_backend_compute(
   const struct SolverDomain* domain = backend->domain;
   const FLOAT tau = domain->tau;
   const bool first_step = step == 1;
+  backend->step = step;
   StepCoefficients coeff = {
     domain->h[0] * domain->h[0],
     domain->h[1] * domain->h[1],
     domain->h[2] * domain->h[2],
-    first_step ? FLOAT_V(0.5) * tau * tau : tau * tau,
-    COS(domain->at * (tau * FLOAT_V(step)) + FLOAT_V(M_PI))};
+    first_step ? FLOAT_V(0.5) * tau * tau : tau * tau};
   if (!first_step)
   {
     coeff.x = FLOAT_V(1) / coeff.x;
@@ -595,23 +570,54 @@ void solver_backend_compute(
     const dim3 threads(WARP_SIZE, WARPS_PER_BLOCK);
     if (first_step)
       update_grid<true><<<blocks, threads, 0, backend->compute_stream>>>(
-        backend->current, backend->other, backend->grid, box, coeff, backend->partial[0]);
+        backend->current, backend->other, backend->grid, box, coeff);
     else
       update_grid<false><<<blocks, threads, 0, backend->compute_stream>>>(
-        backend->current, backend->other, backend->grid, box, coeff, backend->partial[0]);
+        backend->current, backend->other, backend->grid, box, coeff);
     CUDA_CHECK(cudaGetLastError());
-    reduce_box_error(backend, (size_t)blocks.x * (box.end[1] - box.begin[1]) * blocks.z);
   }
 }
 
 FLOAT solver_backend_finish_step(SolverBackend* backend)
 {
-  CUDA_CHECK(cudaMemcpyAsync(
-    backend->host_error,
-    backend->max_error,
-    sizeof(FLOAT),
-    cudaMemcpyDeviceToHost,
-    backend->compute_stream));
+  const SolverDomain* domain = backend->domain;
+  const SolverBox& box = domain->update;
+  const size_t cells = box_cell_count(box);
+  *backend->host_error = FLOAT_V(0);
+  if (cells != 0)
+  {
+    const FLOAT cos_at = COS(domain->at * (domain->tau * FLOAT_V(backend->step)) + FLOAT_V(M_PI));
+    size_t count = ceil_div(cells, REDUCE_NUM_PER_THREAD);
+    reduce_grid_error<<<
+      ceil_div(count, REDUCE_THREADS),
+      REDUCE_THREADS,
+      0,
+      backend->compute_stream>>>(
+      backend->other, backend->grid, box, cells, cos_at, backend->partial[0]);
+    CUDA_CHECK(cudaGetLastError());
+
+    int input = 0;
+    while (count > 1)
+    {
+      const size_t groups = ceil_div(count, REDUCE_NUM_PER_THREAD);
+      reduce_partials<<<
+        ceil_div(groups, REDUCE_THREADS),
+        REDUCE_THREADS,
+        0,
+        backend->compute_stream>>>(
+        backend->partial[input], count, groups, backend->partial[1 - input]);
+      CUDA_CHECK(cudaGetLastError());
+      input = 1 - input;
+      count = groups;
+    }
+
+    CUDA_CHECK(cudaMemcpyAsync(
+      backend->host_error,
+      backend->partial[input],
+      sizeof(FLOAT),
+      cudaMemcpyDeviceToHost,
+      backend->compute_stream));
+  }
   CUDA_CHECK(cudaStreamSynchronize(backend->compute_stream));
   FLOAT* previous = backend->current;
   backend->current = backend->other;
