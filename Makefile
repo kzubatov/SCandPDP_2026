@@ -108,20 +108,35 @@ test_polus: all
 # IBM Polus LSF: https://hpc.cs.msu.ru/node/250
 POLUS_GPU_GRIDS ?= 960
 POLUS_GPU_MPIEXEC ?= $(CUDA_MPIEXEC) -gpu
+NVIDIA_SMI ?= 0
+SMI_INTERVAL ?= 1.0
+
+# Keep the script single-quoted in the LSF command so only the worker expands it.
+POLUS_GPU_MONITOR = log="$${1}_$${LSB_JOBID:-$$$$}.csv"; shift; \
+  stdbuf -oL nvidia-smi --query-gpu=timestamp,index,utilization.gpu,utilization.memory,memory.used \
+    --format=csv -l $(SMI_INTERVAL) > "$$log" & pid=$$!; \
+  cleanup() { kill "$$pid" 2>/dev/null || :; wait "$$pid" 2>/dev/null || :; }; \
+  trap cleanup EXIT; trap "exit 129" HUP; trap "exit 130" INT; trap "exit 143" TERM; \
+  "$$@"
 
 .PHONY: test_polus_gpu test_polus_gpu_1 test_polus_gpu_2
 test_polus_gpu: test_polus_gpu_1 test_polus_gpu_2
 
 test_polus_gpu_1 test_polus_gpu_2: test_polus_gpu_%: $(NAME)_mpi_cuda
 :   @set -eu; \
+:   monitor='$(POLUS_GPU_MONITOR)'; \
 :   for L in $(LS); do \
 :     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
 :     for N in $(POLUS_GPU_GRIDS); do \
-:       out=results_polus_mpi_cuda_$${N}_$*_$${L}_$(T)_$(K)_%J; \
+:       prefix=results_polus_mpi_cuda_$${N}_$*_$${L}_$(T)_$(K); \
+:       cmd="$(POLUS_GPU_MPIEXEC) -np $* ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K)"; \
+:       if [ "$(NVIDIA_SMI)" = 1 ]; then \
+:         cmd="sh -c '$$monitor' monitor $$prefix $$cmd"; \
+:       fi; \
 :       $(BSUB) -n $* -W $(WTIME) -R "span[hosts=1]" \
+:         -q "normal" \
 :         -gpu "num=$*:mode=exclusive_process" \
-:         -oo "$$out.txt" -eo "$$out.err" \
-:         $(POLUS_GPU_MPIEXEC) -np $* ./$(NAME)_mpi_cuda "$$N" "$$LV" "$$LV" "$$LV" $(T) $(K); \
+:         -oo "$${prefix}_%J.txt" -eo "$${prefix}_%J.err" "$$cmd"; \
 :     done; \
 :   done
 
