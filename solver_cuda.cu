@@ -55,7 +55,6 @@ struct SolverBackend
   int rank, request_count;
   bool has_remote_sends;
 #ifdef SOLVER_PROFILE
-  // At most five halo operations per face, two updates, a wait and reductions.
   struct Interval
   {
     cudaEvent_t start, end;
@@ -287,10 +286,13 @@ SolverBackend* solver_backend_create(const struct SolverDomain* domain)
   CUDA_CHECK(cudaStreamCreateWithFlags(&backend->halo_stream, cudaStreamNonBlocking));
   CUDA_CHECK(cudaEventCreateWithFlags(&backend->halos_ready, cudaEventDisableTiming));
 #ifdef SOLVER_PROFILE
-  for (auto& interval : backend->intervals)
   {
-    CUDA_CHECK(cudaEventCreate(&interval.start));
-    CUDA_CHECK(cudaEventCreate(&interval.end));
+    const size_t num = sizeof(backend->intervals) / sizeof(backend->intervals[0]);
+    for (size_t i = 0; i < num; ++i)
+    {
+      CUDA_CHECK(cudaEventCreate(&backend->intervals[i].start));
+      CUDA_CHECK(cudaEventCreate(&backend->intervals[i].end));
+    }
   }
 #endif
   size_t layer_bytes = sizeof(FLOAT);
@@ -364,10 +366,13 @@ void solver_backend_destroy(SolverBackend* backend)
   CUDA_CHECK(cudaFree(backend->other));
   CUDA_CHECK(cudaFree(backend->current));
 #ifdef SOLVER_PROFILE
-  for (auto& interval : backend->intervals)
   {
-    CUDA_CHECK(cudaEventDestroy(interval.start));
-    CUDA_CHECK(cudaEventDestroy(interval.end));
+    const size_t num = sizeof(backend->intervals) / sizeof(backend->intervals[0]);
+    for (size_t i = 0; i < num; ++i)
+    {
+      CUDA_CHECK(cudaEventDestroy(backend->intervals[i].start));
+      CUDA_CHECK(cudaEventDestroy(backend->intervals[i].end));
+    }
   }
 #endif
   CUDA_CHECK(cudaEventDestroy(backend->halos_ready));
