@@ -83,9 +83,10 @@ test_local: all
 :   done
 
 BSUB=bsub
-OUT=results_polus_$(1)_$(4)_$(2)_$(T)_$(K)
-SEQ=$(BSUB) -n 1 -W $(WTIME) -oo $(OUT).txt -eo $(OUT).err "./$(NAME) $(1) $(3) $(3) $(3) $(T) $(K)"
-OMP=$(BSUB) -n $(5) -W $(WTIME) -oo $(OUT).txt -eo $(OUT).err "OMP_NUM_THREADS=$(4) ./$(NAME)_omp $(1) $(3) $(3) $(3) $(T) $(K)"
+OUT=results_polus_$(1)_$(4)_$(2)_$(T)_$(K)$(POLUS_CPU_SUFFIX)
+POLUS_CPU_JOB=$(BSUB) -n $(5) -W $(WTIME) -R "span[hosts=1]" -oo $(OUT).txt -eo $(OUT).err
+SEQ=$(POLUS_CPU_JOB) "./$(NAME) $(1) $(3) $(3) $(3) $(T) $(K)"
+OMP=$(POLUS_CPU_JOB) "OMP_NUM_THREADS=$(4) ./$(NAME)_omp $(1) $(3) $(3) $(3) $(T) $(K)"
 
 RUNS=$(call SEQ,$(1),$(2),$(3),1,1); \
   $(call OMP,$(1),$(2),$(3),2,1); \
@@ -104,6 +105,20 @@ test_polus: all
 :   $(call RUNS,128,pi,3.14159265358979)
 :   $(call RUNS,256,pi,3.14159265358979)
 :   $(call RUNS,512,pi,3.14159265358979)
+
+# CPU baselines for the two-GPU runs. POWER8 uses 8 hardware threads per core.
+POLUS_CPU_GRIDS ?= 768 1024
+.PHONY: test_polus_cpu_large
+test_polus_cpu_large: POLUS_CPU_SUFFIX = _%J
+test_polus_cpu_large: $(NAME) $(NAME)_omp
+:   @set -eu; \
+:   for L in $(LS); do \
+:     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
+:     for N in $(POLUS_CPU_GRIDS); do \
+:       $(call SEQ,$${N},$${L},$$LV,1,1); \
+:       $(call OMP,$${N},$${L},$$LV,160,20); \
+:     done; \
+:   done
 
 # IBM Polus LSF: https://hpc.cs.msu.ru/node/250
 POLUS_GPU_GRIDS ?= 960
@@ -129,7 +144,7 @@ test_polus_gpu_1 test_polus_gpu_2: test_polus_gpu_%: $(NAME)_mpi_cuda
 :     if [ "$$L" = pi ]; then LV=3.14159265358979; else LV=$$L; fi; \
 :     for N in $(POLUS_GPU_GRIDS); do \
 :       prefix=results_polus_mpi_cuda_$${N}_$*_$${L}_$(T)_$(K); \
-:       cmd="$(POLUS_GPU_MPIEXEC) -np $* ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K)"; \
+:       cmd="$(POLUS_GPU_MPIEXEC) -np $* env CUDA_VISIBLE_DEVICES=$(if $(filter 1,$*),0,0$(comma)1) ./$(NAME)_mpi_cuda $$N $$LV $$LV $$LV $(T) $(K)"; \
 :       if [ "$(NVIDIA_SMI)" = 1 ]; then \
 :         cmd="sh -c '$$monitor' monitor $$prefix $$cmd"; \
 :       fi; \
